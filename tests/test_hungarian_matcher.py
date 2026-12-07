@@ -43,3 +43,23 @@ def test_hungarian_matcher_validates_costs_at_boundary():
         HungarianMatcherPersistence(0.0, 1.0, False, True)
     with pytest.raises(ValueError, match="non-negative"):
         HungarianMatcherPersistence(-1.0, 0.1, True, True)
+    with pytest.raises(ValueError, match="num_workers"):
+        HungarianMatcherPersistence(1.0, 0.1, True, True, num_workers=0)
+
+
+def test_hungarian_matcher_threaded_matches_single_thread_exactly():
+    torch.manual_seed(0)
+    outputs = {"pred_pairs": torch.rand(6, 20, 2), "pred_exist": torch.randn(6, 20)}
+    targets = [
+        {"pairs": torch.rand(12, 2)},
+        {"pairs": torch.empty(0, 2)},
+        {"pairs": torch.rand(8, 2)},
+        {"pairs": torch.rand(15, 2)},
+        {"pairs": torch.rand(1, 2)},
+        {"pairs": torch.rand(10, 2)},
+    ]
+    seq = HungarianMatcherPersistence(1.0, 0.1, True, True, num_workers=1)(outputs, targets)
+    par = HungarianMatcherPersistence(1.0, 0.1, True, True, num_workers=4)(outputs, targets)
+    for (p1, g1), (p2, g2) in zip(seq, par):
+        assert torch.equal(p1, p2)
+        assert torch.equal(g1, g2)
