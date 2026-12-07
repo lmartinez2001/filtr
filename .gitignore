@@ -37,6 +37,7 @@ recon_res
 build.ninja
 .ninja_deps
 .ninja_log
+models/baselines/repsurf/modules/pointops/src/lock
 *.egg-info/
 dist/
 build/
