@@ -31,6 +31,12 @@ recon_res
 /ckpts/*
 !/ckpts/.gitkeep
 .pytest_cache/
+*.o
 *.cuda.o
 *.so
 build.ninja
+.ninja_deps
+.ninja_log
+*.egg-info/
+dist/
+build/
