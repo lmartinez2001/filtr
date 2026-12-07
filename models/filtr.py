@@ -77,36 +77,42 @@ class FILTR(nn.Module):
 
         # Regress persistence pairs
         outputs_pairs = self.pairs_embed(hs)  # [num_layers, B, num_queries, 2]
-        last_output_pairs = outputs_pairs[-1] # [B, num_queries, 2]
-        last_output_pairs = self._format_pairs(last_output_pairs) # [B, num_queries, 2]
-        
+        outputs_pairs = self._format_pairs(outputs_pairs)  # [num_layers, B, num_queries, 2]
+        last_output_pairs = outputs_pairs[-1]  # [B, num_queries, 2]
+
         # Regress existence logits
         exist_logits = self.exist_embed(hs)  # [num_layers, B, num_queries, 1]
         exist_logits = exist_logits.squeeze(-1)  # [num_layers, B, num_queries]
 
         out = {
-            "pred_pairs": last_output_pairs, #  (B, num_queries, 2)
-            "pred_exist": exist_logits[-1]  #   (B, num_queries) take from last layer
-            }
-        
-        # useless but here just in case
+            "pred_pairs": last_output_pairs,  # (B, num_queries, 2)
+            "pred_exist": exist_logits[-1],  # (B, num_queries) take from last layer
+        }
+
         if self.aux_loss:
             out["aux_outputs"] = self._set_aux_loss(outputs_pairs, exist_logits)
 
         return out
-    
+
     def _format_pairs(self, outputs_pairs: Tensor):
         """
-        Format raw logits to valid persistence pairs
-        
-        :param outputs_pairs: (B, num_queries, 2) raw output logits
+        Format raw logits to valid persistence pairs.
+
+        :param outputs_pairs: (..., 2) raw output logits
         :type outputs_pairs: Tensor
         """
-        b_raw = outputs_pairs[..., 0] # birth (B, num_queries)
-        d_raw = outputs_pairs[..., 1] # death (B, num_queries)
+        b_raw = outputs_pairs[..., 0]  # birth
+        d_raw = outputs_pairs[..., 1]  # death
         b = torch.sigmoid(b_raw)
         d = b + F.softplus(d_raw)
-        return torch.stack([b, d], dim=-1) # (B, num_queries, 2)
+        return torch.stack([b, d], dim=-1)
+
+    @torch.jit.unused
+    def _set_aux_loss(self, outputs_pairs: Tensor, exist_logits: Tensor):
+        return [
+            {"pred_pairs": p, "pred_exist": e}
+            for p, e in zip(outputs_pairs[:-1], exist_logits[:-1])
+        ]
     
 
 
@@ -160,31 +166,30 @@ class FILTREnd2End(nn.Module):
                 - "pred_exist": [B, num_queries] (logits)
                 - "aux_outputs": list of dicts (if aux_loss is True)
         """
-        bs = pts.shape[0]
-        backbone_output = self.backbone(pts) # [B, 1024, 256]
+        backbone_output = self.backbone(pts)  # [B, N, C] or ([B, S, C], [B, S, 3])
 
-        # pointnet2
-        if len(backbone_output) == 2:
-            features = backbone_output[0]  # [B, ?, C]
-            pts = backbone_output[1]  # [B, ?, 3]
+        # Backbones that downsample (PointNet++, RepSurf) return (features, sampled_pts)
+        if isinstance(backbone_output, tuple):
+            features = backbone_output[0]  # [B, S, C]
+            pts = backbone_output[1]  # [B, S, 3]
         else:
-            features = backbone_output  # [B, ?, C]
-        pos_embed = self.encoder.pos_embed(pts)  # [B, 1024, 256]
-        encoded = self.encoder(features, pos_embed)  # [B, 1024, 256]
-        # pos_embed = self.encoder.pos_embed.unsqueeze(0).repeat(bs,1,1)  # [B, 1024, 256]
+            features = backbone_output  # [B, N, C]
+        pos_embed = self.encoder.pos_embed(pts)  # [B, S, 256]
+        encoded = self.encoder(features, pos_embed)  # [B, S, 256]
 
         # hs: [num_layers or 1, B, num_queries, d_model]
         hs, _ = self.decoder(src=encoded, query_embed=self.query_embed.weight, pos_embed=pos_embed)
 
         # Regress persistence pairs
         outputs_pairs = self.pairs_embed(hs)  # [num_layers, B, num_queries, 2]
-        output_pairs = self._format_pairs(outputs_pairs[-1])  # [B, num_queries, 2]
+        outputs_pairs = self._format_pairs(outputs_pairs)  # [num_layers, B, num_queries, 2]
+        output_pairs = outputs_pairs[-1]  # [B, num_queries, 2]
         exist_logits = self.exist_embed(hs).squeeze(-1)  # [num_layers, B, num_queries]
 
         out = {
-            "pred_pairs": output_pairs, #  (B, num_queries, 2)
-            "pred_exist": exist_logits[-1]  #   (B, num_queries)
-            }
+            "pred_pairs": output_pairs,  # (B, num_queries, 2)
+            "pred_exist": exist_logits[-1],  # (B, num_queries)
+        }
         if self.aux_loss:
             out["aux_outputs"] = self._set_aux_loss(outputs_pairs, exist_logits)
 
@@ -236,11 +241,23 @@ class SetCriterion(nn.Module):
         normalizer = num_pairs.clamp_min(1.0)
 
         losses = {}
-        for loss_name in self.losses: # existence, recon, diag, ...
+        for loss_name in self.losses:  # existence, recon, diag, w2
             losses.update(self.get_loss(loss_name, outputs, targets, indices, normalizer))
 
-        # ==> Weight
+        # Apply configured weights
         losses = {k: v * self.weight_dict[k] for k, v in losses.items()}
+
+        # Auxiliary decoder layer losses (DETR-style)
+        if "aux_outputs" in outputs:
+            for layer_idx, aux_outputs in enumerate(outputs["aux_outputs"]):
+                aux_indices = self.matcher(aux_outputs, targets)
+                for loss_name in self.losses:
+                    aux_loss_dict = self.get_loss(
+                        loss_name, aux_outputs, targets, aux_indices, normalizer
+                    )
+                    for k, v in aux_loss_dict.items():
+                        losses[f"{k}_{layer_idx}"] = v * self.weight_dict[k]
+
         return losses
 
 
@@ -336,82 +353,6 @@ class SetCriterion(nn.Module):
         src_idx = torch.cat(src_tensors)
         return batch_idx, src_idx
 
-    # def existence_loss(self, outputs, targets, indices, num_pairs):
-    #     pred_exist = outputs["pred_exist"]  # (B, num_queries)
-    #     B, Q = pred_exist.shape
-
-    #     target_exist = torch.zeros_like(pred_exist)
-    #     for b, (pred_idx, _) in enumerate(indices):
-    #         target_exist[b, pred_idx] = 1.0
-
-    #     # counts per sample
-    #     pos_count = target_exist.sum(dim=1)                      # (B,)
-    #     neg_count = (Q - pos_count)                                    # (B,)
-
-    #     # class-balanced weights per sample
-    #     w_pos = torch.ones_like(pos_count) # (B,)
-    #     w_neg = torch.where(neg_count > 0, (pos_count / (neg_count + 1e-12)), torch.zeros_like(neg_count))
-
-    #     # broadcast to [B, Q]
-    #     w = torch.where(target_exist.bool(), w_pos.unsqueeze(1), w_neg.unsqueeze(1))
-
-    #     elem = F.binary_cross_entropy_with_logits(pred_exist, target_exist, reduction="none")
-
-    #     # normalized per sample, then averaged over batch
-    #     denom = w.sum(dim=1).clamp_min(1.0)                # [B]
-    #     per_sample = (elem * w).sum(dim=1) / denom         # [B]
-    #     loss = per_sample.mean()                           # scalar
-
-    #     return {"existence": loss}
-
-
-    # def reconstruction_loss(self, outputs, targets, indices, num_pairs):
-    #     pred_pairs = outputs["pred_pairs"] # (B, num_queries, 2)
-    #     per_sample_losses = []
-
-    #     for sample, (pred_idx, tgt_idx) in enumerate(indices):
-    #         if len(pred_idx) == 0:
-    #             continue
-    #         p = pred_pairs[sample, pred_idx] # (num_matched, 2)
-    #         t = targets[sample]["pairs"][tgt_idx].to(p.device) # (num_matched, 2), same device and dtype
-    #         sample_loss = ((p - t) ** 2).mean()
-    #         per_sample_losses.append(sample_loss)
-
-    #     if len(per_sample_losses) == 0:
-    #         return {"recon": pred_pairs.sum() * 0.0}
-
-    #     loss = torch.stack(per_sample_losses).mean()
-    #     return {"recon": loss}
-
-
-    # def diagonal_loss(self, outputs: dict, targets, indices: list, num_pairs):
-    #     pred_pairs = outputs["pred_pairs"]  # (B, num_queries, 2)
-    #     n_preds = pred_pairs.shape[1]
-    #     sample_losses = []
-
-    #     for sample, (pred_idx, _) in enumerate(indices):
-    #         mask = torch.ones(n_preds, device=pred_pairs.device, dtype=torch.bool)
-    #         mask[pred_idx] = False  # discard all matched predictions
-    #         unmatched = pred_pairs[sample][mask]  # (n_unmatched, 2)
-    #         if unmatched.numel() == 0:
-    #             continue
-
-    #         # distance to diagonal: d - b
-    #         diff = unmatched[:, 1] - unmatched[:, 0]
-    #         # squared distance per sample (mean over unmatched)
-    #         sample_loss = (diff ** 2).mean()
-    #         sample_losses.append(sample_loss)
-
-    #     if len(sample_losses) == 0:
-    #         print("[WARNING] No unmatched predictions for diagonal loss")
-    #         return {"diag": pred_pairs.sum() * 0.0}
-
-    #     # equal weight per sample
-    #     loss = torch.stack(sample_losses).mean()
-    #     return {"diag": loss}
-
-
-    # ==> Other <== 
     def wasserstein2_loss(self, outputs, targets, indices, num_pairs):
         pred_pairs = outputs["pred_pairs"]
         loss_sum = pred_pairs.new_tensor(0.0)
@@ -422,22 +363,46 @@ class SetCriterion(nn.Module):
             M = T.shape[0]
             if N == 0 and M == 0:
                 continue
-            C = torch.cdist(T, P, p=2) ** 2 if (M > 0 and N > 0) else pred_pairs.new_zeros((M, N))
-            td = 0.5 * (T[:, 1] - T[:, 0]) ** 2 if M > 0 else pred_pairs.new_zeros((0,))
-            pd = 0.5 * (P[:, 1] - P[:, 0]) ** 2 if N > 0 else pred_pairs.new_zeros((0,))
+            C = (
+                torch.cdist(T, P, p=2) ** 2
+                if (M > 0 and N > 0)
+                else pred_pairs.new_zeros((M, N))
+            )
+            td = (
+                0.5 * (T[:, 1] - T[:, 0]) ** 2
+                if M > 0
+                else pred_pairs.new_zeros((0,))
+            )
+            pd = (
+                0.5 * (P[:, 1] - P[:, 0]) ** 2
+                if N > 0
+                else pred_pairs.new_zeros((0,))
+            )
             S = M + N
-            big = torch.full((S, S), 0.0, device=P.device)
+
+            # Differentiable matrix (zero where no cost applies)
+            big = pred_pairs.new_zeros((S, S))
             if M > 0 and N > 0:
                 big[:M, :N] = C
             if M > 0:
-                big[:M, N:N+M] = torch.diag(td)
+                big[:M, N : N + M] = torch.diag(td)
             if N > 0:
-                big[M:M+N, :N] = torch.diag(pd)
-            row, col = linear_sum_assignment(big.detach().cpu().numpy())
-            row = torch.as_tensor(row, device=P.device)
-            col = torch.as_tensor(col, device=P.device)
+                big[M : M + N, :N] = torch.diag(pd)
+
+            # Assignment cost matrix forbids off-diagonal matches to diagonal projections
+            cost_np = big.detach().cpu().numpy().copy()
+            if M > 0:
+                off_diag_m = ~torch.eye(M, dtype=torch.bool).numpy()
+                cost_np[:M, N : N + M][off_diag_m] = float("inf")
+            if N > 0:
+                off_diag_n = ~torch.eye(N, dtype=torch.bool).numpy()
+                cost_np[M : M + N, :N][off_diag_n] = float("inf")
+
+            row, col = linear_sum_assignment(cost_np)
+            row = torch.as_tensor(row, dtype=torch.long, device=P.device)
+            col = torch.as_tensor(col, dtype=torch.long, device=P.device)
             cost = big[row, col].sum()
-            loss_sum += cost
+            loss_sum = loss_sum + cost
         loss = loss_sum / num_pairs
         return {"w2": loss}
     

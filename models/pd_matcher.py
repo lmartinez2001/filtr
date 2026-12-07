@@ -26,7 +26,7 @@ class HungarianMatcherPersistence(nn.Module):
         self.cost_no_exist = cost_no_exist
         self.use_exist_in_assignment = use_exist_in_assignment # use existence prob
         self.use_cpu = use_cpu
-        assert cost_coord != 0 or cost_no_exist != 0 or not use_exist_in_assignment
+        assert cost_coord != 0 or (use_exist_in_assignment and cost_no_exist != 0)
 
     @torch.no_grad()
     def forward(self, outputs: dict, targets: list) -> tuple:

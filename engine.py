@@ -50,11 +50,11 @@ def train_one_epoch(
         batch_stats = {k: v.item() for k, v in loss_dict.items()}
         batch_stats["total_loss"] = total_loss.item()
 
-        if not math.isfinite(total_loss):
+        if not math.isfinite(batch_stats["total_loss"]):
             logger.error("Non-finite loss detected at epoch %s", epoch + 1)
             logger.error("Loss breakdown: %s", loss_dict)
             raise NonFiniteLossError(
-                f"Non-finite loss detected during training at epoch {epoch + 1}: {total_loss.item()}"
+                f"Non-finite loss detected during training at epoch {epoch + 1}: {batch_stats['total_loss']}"
             )
 
         optimizer.zero_grad()
@@ -108,11 +108,11 @@ def train_one_epoch_end2end(
         batch_stats = {k: v.item() for k, v in loss_dict.items()}
         batch_stats["total_loss"] = total_loss.item()
 
-        if not math.isfinite(total_loss):
+        if not math.isfinite(batch_stats["total_loss"]):
             logger.error("Non-finite loss detected at epoch %s", epoch + 1)
             logger.error("Loss breakdown: %s", loss_dict)
             raise NonFiniteLossError(
-                f"Non-finite loss detected during training at epoch {epoch + 1}: {total_loss.item()}"
+                f"Non-finite loss detected during training at epoch {epoch + 1}: {batch_stats['total_loss']}"
             )
 
         optimizer.zero_grad()

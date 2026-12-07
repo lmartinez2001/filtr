@@ -52,7 +52,8 @@ class PointNet2(nn.Module):
             l3_xyz, l3_points = self.sa3(l2_xyz, l2_points)
             l3_points = l3_points.view(B, 1, -1)
             l3_points = self.proj(l3_points)
-            return l3_points, l3_xyz, l2_xyz, l1_xyz
+            l3_xyz = l3_xyz.transpose(1, 2)  # (B, 1, 3)
+            return l3_points, l3_xyz
         else:
             l2_points = l2_points.transpose(1, 2)  # (B, N, C)
             l2_xyz = l2_xyz.transpose(1, 2)  # (B, N, 3)
