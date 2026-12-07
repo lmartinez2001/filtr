@@ -83,3 +83,10 @@ def test_hungarian_matcher_requires_nonzero_assignment_cost():
             use_exist_in_assignment=True,
             use_cpu=True,
         )
+    with pytest.raises(AssertionError):
+        HungarianMatcherPersistence(
+            cost_coord=0.0,
+            cost_no_exist=1.0,
+            use_exist_in_assignment=False,
+            use_cpu=True,
+        )
