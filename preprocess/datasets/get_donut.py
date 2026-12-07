@@ -18,7 +18,7 @@ if str(REPO_ROOT) not in sys.path:
 try:
     from huggingface_hub import HfApi, snapshot_download
 except ImportError as exc:
-    raise ImportError("huggingface_hub is required. Install with `pip install huggingface_hub`.") from exc
+    raise ImportError("huggingface_hub is required. Install dependencies with `uv sync`.") from exc
 
 from preprocess.datasets.donut_webdataset import (
     METADATA_PATTERNS,

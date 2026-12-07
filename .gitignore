@@ -31,6 +31,7 @@ recon_res
 /ckpts/*
 !/ckpts/.gitkeep
 .pytest_cache/
+.venv/
 *.o
 *.cuda.o
 *.so

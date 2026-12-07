@@ -94,7 +94,7 @@ def _download_gdrive(destination: Path, overwrite: bool) -> None:
         import gdown
     except ImportError as exc:
         raise ImportError(
-            "gdown is required for Google Drive checkpoints (`pip install gdown`) or pass --skip-google-drive."
+            "gdown is required for Google Drive checkpoints (`uv sync`) or pass --skip-google-drive."
         ) from exc
 
     for spec in CHECKPOINT_SPECS:
