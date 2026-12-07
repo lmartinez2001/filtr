@@ -1,7 +1,12 @@
+from __future__ import annotations
+
 import argparse
+import hashlib
 import logging
 import urllib.request
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Optional
 
 from tqdm import tqdm
 
@@ -15,21 +20,83 @@ PCPMAE_URL = "https://drive.google.com/file/d/184PgZnPUIlxVB4Ipmw3UXMeGLimyiTr7/
 POINTGPT_URL = "https://drive.google.com/file/d/1gTFI327kXVDFQ90JfYX0zIS4opM1EkqX/view?usp=drive_link"
 
 
-DIRECT_CHECKPOINTS = (
-    ("Point-BERT dVAE", POINTBERT_DVAE_URL, "dvae.pth"),
-    ("Point-BERT transformer", POINTBERT_TRANSFORMER_URL, "Point-BERT.pth"),
-    ("Point-MAE", POINTMAE_URL, "pointmae_pretrain.pth"),
+@dataclass(frozen=True)
+class CheckpointSpec:
+    name: str
+    backbone: str
+    filename: str
+    url: str
+    transport: str  # "direct" or "gdrive"
+    upstream_repo: str
+    license: str
+    sha256: Optional[str] = None
+
+
+CHECKPOINT_SPECS = (
+    CheckpointSpec(
+        name="Point-BERT dVAE",
+        backbone="pbert",
+        filename="dvae.pth",
+        url=POINTBERT_DVAE_URL,
+        transport="direct",
+        upstream_repo="https://github.com/lulutang0608/Point-BERT",
+        license="MIT",
+    ),
+    CheckpointSpec(
+        name="Point-BERT transformer",
+        backbone="pbert",
+        filename="Point-BERT.pth",
+        url=POINTBERT_TRANSFORMER_URL,
+        transport="direct",
+        upstream_repo="https://github.com/lulutang0608/Point-BERT",
+        license="MIT",
+    ),
+    CheckpointSpec(
+        name="Point-MAE",
+        backbone="pmae",
+        filename="pointmae_pretrain.pth",
+        url=POINTMAE_URL,
+        transport="direct",
+        upstream_repo="https://github.com/Pang-Yatian/Point-MAE",
+        license="MIT",
+    ),
+    CheckpointSpec(
+        name="PCP-MAE",
+        backbone="pcpmae",
+        filename="PCP-MAE-300.pth",
+        url=PCPMAE_URL,
+        transport="gdrive",
+        upstream_repo="https://github.com/aHapBean/PCP-MAE",
+        license="MIT",
+    ),
+    CheckpointSpec(
+        name="PointGPT",
+        backbone="pgpt",
+        filename="pointgpt_pretrained.pth",
+        url=POINTGPT_URL,
+        transport="gdrive",
+        upstream_repo="https://github.com/CGuangyan-BIT/PointGPT",
+        license="MIT",
+    ),
+)
+
+DIRECT_CHECKPOINTS = tuple(
+    (spec.name, spec.url, spec.filename)
+    for spec in CHECKPOINT_SPECS
+    if spec.transport == "direct"
 )
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Download pretrained point-cloud backbone checkpoints."
+        description="Download or verify pretrained point-cloud backbone checkpoints."
     )
     parser.add_argument(
         "destination",
         type=Path,
-        help="Directory where checkpoints will be downloaded.",
+        nargs="?",
+        default=Path("ckpts"),
+        help="Directory where checkpoints will be downloaded (default: ckpts).",
     )
     parser.add_argument(
         "--overwrite",
@@ -41,6 +108,16 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Skip Google Drive checkpoints that require gdown.",
     )
+    parser.add_argument(
+        "--list",
+        action="store_true",
+        help="Print the expected checkpoint filename mapping and exit.",
+    )
+    parser.add_argument(
+        "--verify",
+        action="store_true",
+        help="Verify downloaded checkpoints in destination and report SHA256 digests.",
+    )
     return parser.parse_args()
 
 
@@ -49,6 +126,65 @@ def configure_logging() -> None:
         level=logging.INFO,
         format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
     )
+
+
+def compute_sha256(path: Path, chunk_size: int = 1024 * 1024) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while True:
+            chunk = handle.read(chunk_size)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def print_checkpoint_table() -> None:
+    header = f"{'Backbone':<10} {'Filename':<26} {'Transport':<10} {'License':<8} Upstream"
+    print(header)
+    print("-" * len(header))
+    for spec in CHECKPOINT_SPECS:
+        print(
+            f"{spec.backbone:<10} {spec.filename:<26} {spec.transport:<10} "
+            f"{spec.license:<8} {spec.upstream_repo}"
+        )
+
+
+def verify_checkpoints(destination: Path) -> int:
+    missing = 0
+    mismatched = 0
+    for spec in CHECKPOINT_SPECS:
+        path = destination / spec.filename
+        if not path.exists():
+            LOGGER.warning("MISSING  | %-24s | expected at %s", spec.name, path)
+            missing += 1
+            continue
+        size_mb = path.stat().st_size / (1024 * 1024)
+        digest = compute_sha256(path)
+        if spec.sha256 is not None and digest != spec.sha256:
+            LOGGER.error(
+                "MISMATCH | %-24s | expected=%s got=%s",
+                spec.name,
+                spec.sha256,
+                digest,
+            )
+            mismatched += 1
+        else:
+            LOGGER.info(
+                "OK       | %-24s | %.1f MB | sha256=%s",
+                spec.name,
+                size_mb,
+                digest,
+            )
+    if missing or mismatched:
+        LOGGER.error(
+            "Verification failed: %s missing, %s checksum mismatches.",
+            missing,
+            mismatched,
+        )
+        return 1
+    LOGGER.info("All checkpoints verified successfully.")
+    return 0
 
 
 class DownloadProgressBar(tqdm):
@@ -88,27 +224,17 @@ def require_gdown():
 
 def download_google_drive(destination: Path, overwrite: bool) -> None:
     gdown = require_gdown()
-
-    pcpmae_path = destination / "PCP-MAE-300.pth"
-    if pcpmae_path.exists() and not overwrite:
-        LOGGER.info("Skipping PCP-MAE; file already exists: %s", pcpmae_path)
-    else:
-        LOGGER.info("Downloading PCP-MAE-300 to %s", pcpmae_path)
+    for spec in CHECKPOINT_SPECS:
+        if spec.transport != "gdrive":
+            continue
+        target_path = destination / spec.filename
+        if target_path.exists() and not overwrite:
+            LOGGER.info("Skipping %s; file already exists: %s", spec.name, target_path)
+            continue
+        LOGGER.info("Downloading %s to %s", spec.name, target_path)
         gdown.download(
-            url=PCPMAE_URL,
-            output=str(pcpmae_path),
-            quiet=False,
-            fuzzy=True,
-        )
-
-    pointgpt_path = destination / "pointgpt_pretrained.pth"
-    if pointgpt_path.exists() and not overwrite:
-        LOGGER.info("Skipping PointGPT; file already exists: %s", pointgpt_path)
-    else:
-        LOGGER.info("Downloading PointGPT to %s", pointgpt_path)
-        gdown.download(
-            url=POINTGPT_URL,
-            output=str(pointgpt_path),
+            url=spec.url,
+            output=str(target_path),
             quiet=False,
             fuzzy=True,
         )
@@ -118,7 +244,14 @@ def main() -> int:
     args = parse_args()
     configure_logging()
 
+    if args.list:
+        print_checkpoint_table()
+        return 0
+
     destination = args.destination.expanduser().resolve()
+    if args.verify:
+        return verify_checkpoints(destination)
+
     destination.mkdir(parents=True, exist_ok=True)
     LOGGER.info("Downloading checkpoints into %s", destination)
 

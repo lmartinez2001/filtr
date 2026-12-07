@@ -1,37 +1,44 @@
+from __future__ import annotations
+
 import os
 import sys
 from pathlib import Path
+from typing import Optional
 
-import torch
 import numpy as np
-
-from tqdm import tqdm
+import torch
 from easydict import EasyDict as edict
-from datasets.utils import pc_norm
+from tqdm import tqdm
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from datasets.utils import pc_norm, subsample_point_cloud
 
 
 def _find_pointbert_root() -> Path:
     """Locate the vendored PointBERT checkout without modifying the submodule."""
-    repo_root = Path(__file__).resolve().parents[2]
-    candidate = repo_root / "third_party" / "pointbert"
-
+    candidate = REPO_ROOT / "third_party" / "pointbert"
     if (candidate / "models" / "Point_BERT.py").exists():
         return candidate
-
     raise FileNotFoundError(
-        "Could not locate the PointBERT submodule under third_party/pointbert."
+        "Could not locate the PointBERT submodule under third_party/pointbert. "
+        "Run `git submodule update --init --recursive third_party/pointbert`."
     )
 
 
-POINTBERT_ROOT = _find_pointbert_root()
-if str(POINTBERT_ROOT) not in sys.path:
-    sys.path.insert(0, str(POINTBERT_ROOT))
+def _import_pointbert():
+    pointbert_root = _find_pointbert_root()
+    if str(pointbert_root) not in sys.path:
+        sys.path.insert(0, str(pointbert_root))
+    from models.Point_BERT import Point_BERT
+    from utils.config import cfg_from_yaml_file
 
-from models.Point_BERT import Point_BERT
-from utils.config import cfg_from_yaml_file
+    return pointbert_root, Point_BERT, cfg_from_yaml_file
 
 
-def resolve_model_config_path(model_config: str) -> Path:
+def resolve_model_config_path(model_config: str, pointbert_root: Optional[Path] = None) -> Path:
     config_path = Path(model_config).expanduser()
     if config_path.is_absolute():
         return config_path
@@ -40,36 +47,39 @@ def resolve_model_config_path(model_config: str) -> Path:
     if cwd_config.exists():
         return cwd_config.resolve()
 
-    pointbert_config = POINTBERT_ROOT / config_path
-    if pointbert_config.exists():
-        return pointbert_config.resolve()
+    if pointbert_root is not None:
+        pointbert_config = pointbert_root / config_path
+        if pointbert_config.exists():
+            return pointbert_config.resolve()
 
     return cwd_config.resolve()
 
 
 def load_pointbert_config(model_config: str):
     """Load PointBERT config while resolving upstream _base_ paths correctly."""
-    config_path = resolve_model_config_path(model_config)
+    pointbert_root, _, cfg_from_yaml_file = _import_pointbert()
+    config_path = resolve_model_config_path(model_config, pointbert_root=pointbert_root)
     original_cwd = Path.cwd()
     try:
-        os.chdir(POINTBERT_ROOT)
+        os.chdir(pointbert_root)
         return cfg_from_yaml_file(str(config_path))
     finally:
         os.chdir(original_cwd)
 
 
 class PointBERTFeatureExtractor:
-
-    def __init__(self, config, pretrained_path):
+    def __init__(self, config, pretrained_path: str, device: str = "cuda"):
+        _, Point_BERT, _ = _import_pointbert()
         self.config = config
-        self.model = Point_BERT(config).cuda()
+        self.device = torch.device(device)
+        self.model = Point_BERT(config).to(self.device)
         self.load_pretrained_weights(pretrained_path)
         self.model.eval()
         self.n_transformer_layers = len(self.model.transformer_q.blocks.blocks)
 
-    def load_pretrained_weights(self, checkpoint_path):
+    def load_pretrained_weights(self, checkpoint_path: str):
         print(f"Loading pretrained weights from {checkpoint_path}")
-        ckpt = torch.load(checkpoint_path)
+        ckpt = torch.load(checkpoint_path, map_location=self.device)
 
         if "base_model" in ckpt:
             state_dict = ckpt["base_model"]
@@ -78,15 +88,10 @@ class PointBERTFeatureExtractor:
         else:
             state_dict = ckpt
 
-        # Remove "module." prefix if present (from DataParallel)
-        cleaned_state_dict = {}
-        for k, v in state_dict.items():
-            if k.startswith("module."):
-                cleaned_state_dict[k[7:]] = v
-            else:
-                cleaned_state_dict[k] = v
+        cleaned_state_dict = {
+            (k[7:] if k.startswith("module.") else k): v for k, v in state_dict.items()
+        }
 
-        # Load weights
         missing_keys, unexpected_keys = self.model.load_state_dict(
             cleaned_state_dict, strict=False
         )
@@ -98,83 +103,42 @@ class PointBERTFeatureExtractor:
         print("Pretrained weights loaded successfully")
 
     @torch.no_grad()
-    def extract_features(self, pts, return_all_layers=False):
-        """
-        Extract features from different stages of the model
-
-        Args:
-            pts: Input point cloud tensor [B, N, 3]
-            return_all_layers: If True, return features from all transformer layers
-
-        Returns:
-            Dictionary containing different feature representations:
-            - "encoder_features": Features after point cloud encoder [B, G, encoder_dims]
-            - "reduced_features": Features after dimension reduction [B, G, trans_dim]
-            - "transformer_features": Features after transformer blocks [B, G+1, trans_dim]
-            - "cls_token": CLS token feature [B, trans_dim]
-            - "patch_tokens": Patch token features [B, G, trans_dim]
-            - "final_features": Final concatenated features [B, trans_dim*2]
-            - "layer_features": Features from each transformer layer (if return_all_layers=True)
-        """
-
-        # Set model to evaluation mode
+    def extract_features(self, pts: torch.Tensor, return_all_layers: bool = False):
         self.model.eval()
-        pts = pts.cuda()
+        pts = pts.to(self.device)
 
-        # Use the transformer_q for feature extraction
         transformer = self.model.transformer_q
-
-        # Step 1: Divide point cloud into groups
-        neighborhood, center = self.model.group_divider(pts)  # [B, G, N, 3], [B, G, 3]
-
-        # Step 2: Encode input cloud blocks using the Mini-Pointnet encoder
-        group_input_tokens = transformer.encoder(neighborhood)  # [B, G, encoder_dims]
+        neighborhood, center = self.model.group_divider(pts)
+        group_input_tokens = transformer.encoder(neighborhood)
         encoder_features = group_input_tokens.clone()
 
-        # Step 3: Reduce dimensions
-        group_input_tokens = transformer.reduce_dim(
-            group_input_tokens
-        )  # [B, G, trans_dim]
+        group_input_tokens = transformer.reduce_dim(group_input_tokens)
         reduced_features = group_input_tokens.clone()
 
-        # Step 4: Prepare tokens
         batch_size = group_input_tokens.size(0)
         cls_tokens = transformer.cls_token.expand(batch_size, -1, -1)
-        cls_pos = transformer.cls_pos.expand(batch_size, -1, -1)  # [B, 1, trans_dim]
+        cls_pos = transformer.cls_pos.expand(batch_size, -1, -1)
 
-        # Step 5: Add positional embedding
         pos = transformer.pos_embed(center)
+        x = torch.cat((cls_tokens, group_input_tokens), dim=1)
+        pos = torch.cat((cls_pos, pos), dim=1)
 
-        # Step 6: Create final input
-        x = torch.cat((cls_tokens, group_input_tokens), dim=1)  # [B, G+1, trans_dim]
-        pos = torch.cat((cls_pos, pos), dim=1)  # [B, G+1, trans_dim]
-
-        # Step 7: Pass through transformer blocks
         layer_features = []
         if return_all_layers:
-            # Extract features from each layer
-            for i, block in enumerate(transformer.blocks.blocks):
-                x = block(x + pos)  # [B, G+1, trans_dim]
+            for block in transformer.blocks.blocks:
+                x = block(x + pos)
                 layer_features.append(x.clone())
         else:
-            # Just pass through all blocks
             x = transformer.blocks(x, pos)
 
-        # Step 8: Apply layer normalization
         x = transformer.norm(x)
-        transformer_features = x.clone()  # [B, G+1, trans_dim]
+        transformer_features = x.clone()
 
-        # Step 9: Extract different feature types
-        cls_token = x[:, 0]  # [B, trans_dim]
-        patch_tokens = x[:, 1:]  # [B, G, trans_dim]
-
-        cls_pos = pos[:, 0, :]  # [B, trans_dim]
-        patch_pos = pos[:, 1:, :]  # [B, G, trans_dim]
-
-        # Step 10: Create final concatenated features (as used in classification)
-        concat_features = torch.cat(
-            [cls_token, patch_tokens.max(1)[0]], dim=-1
-        )  # [B, trans_dim*2]
+        cls_token = x[:, 0]
+        patch_tokens = x[:, 1:]
+        cls_pos = pos[:, 0, :]
+        patch_pos = pos[:, 1:, :]
+        concat_features = torch.cat([cls_token, patch_tokens.max(1)[0]], dim=-1)
 
         features = {
             "encoder_features": encoder_features,
@@ -190,63 +154,52 @@ class PointBERTFeatureExtractor:
 
         if return_all_layers:
             for i, layer_feature in enumerate(layer_features):
-                features[f"layer_features_{i}"] = (
-                    layer_feature  # n_layers x [1, n_patches + cls, hidden_dim]
-                )
+                features[f"layer_features_{i}"] = layer_feature
 
         return edict(features)
 
     @torch.no_grad()
-    def extract_cls_features_only(self, pts):
-        """
-        Extract only the CLS token features (most commonly used)
-
-        Args:
-            pts: Input point cloud tensor [B, N, 3]
-
-        Returns:
-            cls_features: CLS token features [B, trans_dim]
-        """
+    def extract_cls_features_only(self, pts: torch.Tensor):
         features = self.extract_features(pts, return_all_layers=False)
         return features.cls_token
 
 
-def random_translation(pcd, shift_range=0.1):
-    shifts = np.random.uniform(-shift_range, shift_range, 3)
-    translated_pcd = pcd + shifts
-    return translated_pcd
-
-
-def random_sample_points(pcd: np.ndarray, n_samples: int, rng: np.random.Generator):
-    if len(pcd) < n_samples:
-        raise ValueError(
-            f"Not enough points to sample {n_samples} points. Available: {len(pcd)}"
-        )
-    n_points = len(pcd)
-    indices = rng.choice(n_points, n_samples, replace=False)
-    return pcd[indices]
-
-
-def load_pcd(sample_path: str, n_points: int, rng: np.random.Generator):
+def load_pcd(
+    sample_path: str,
+    n_points: int,
+    seed: int = 0,
+    rng: Optional[np.random.Generator] = None,
+) -> torch.Tensor:
     pcd = np.load(sample_path)
     if not isinstance(pcd, np.ndarray):
         raise ValueError(f"Loaded object is not a numpy array: {type(pcd)!r}")
     if pcd.ndim != 2 or pcd.shape[1] != 3:
         raise ValueError(f"Expected point cloud array of shape [N, 3], got {pcd.shape}")
+    if len(pcd) < n_points:
+        raise ValueError(
+            f"Not enough points to sample {n_points} points. Available: {len(pcd)}"
+        )
     pcd = pc_norm(pcd)
-    pcd = random_sample_points(pcd, n_points, rng)
-    pcd = torch.from_numpy(pcd).float()  # [N, 3]
-    return pcd
+    sample_id = Path(sample_path).stem
+    pcd = subsample_point_cloud(
+        pcd,
+        num_points=n_points,
+        sample_id=sample_id,
+        seed=seed,
+        rng=rng,
+    )
+    return torch.from_numpy(pcd).float()
 
 
 def parse_arguments():
     import argparse
 
+    default_cfg = REPO_ROOT / "third_party" / "pointbert" / "cfgs" / "Mixup_models" / "Point-BERT.yaml"
     parser = argparse.ArgumentParser(description="Extract Point-BERT features")
     parser.add_argument(
         "--model_config",
         type=str,
-        default=str(POINTBERT_ROOT / "cfgs" / "Mixup_models" / "Point-BERT.yaml"),
+        default=str(default_cfg),
         help="Path to the configuration file",
     )
     parser.add_argument(
@@ -283,23 +236,38 @@ def parse_arguments():
         "--out_points",
         type=int,
         default=2048,
-        help="Output points for feature extraction",
+        help="Output resolution used to determine num_group = out_points // group_size",
     )
     parser.add_argument(
         "--seed",
         type=int,
         default=0,
-        help="Random seed used for deterministic point sampling",
+        help="Random seed used for deterministic per-sample point sampling",
+    )
+    parser.add_argument(
+        "--dry_run",
+        action="store_true",
+        help="Validate inputs and point-cloud loading without loading GPU weights.",
     )
     return parser.parse_args()
 
 
 if __name__ == "__main__":
     args = parse_arguments()
-    pcd_dir = args.pcd_dir
-    output_dir = args.output_dir
+    pcd_dir = Path(args.pcd_dir)
+    output_dir = Path(args.output_dir)
+    out_subdir = output_dir / f"out_{args.out_points}" / f"in_{args.in_points}"
 
-    print(f"==> Resolving PointBERT config includes from: {POINTBERT_ROOT}")
+    all_samples = sorted(s for s in os.listdir(pcd_dir) if s.endswith(".npy"))
+    all_sample_paths = [str(pcd_dir / s) for s in all_samples]
+
+    if args.dry_run:
+        print(f"[DRY RUN] Found {len(all_sample_paths)} .npy point clouds in {pcd_dir}")
+        print(f"[DRY RUN] Target output directory: {out_subdir}")
+        if all_sample_paths:
+            sample = load_pcd(all_sample_paths[0], args.in_points, seed=args.seed)
+            print(f"[DRY RUN] Verified first sample shape={tuple(sample.shape)}")
+        raise SystemExit(0)
 
     config = load_pointbert_config(args.model_config)
     config.model.dvae_config.ckpt = args.dvae_ckpt
@@ -307,33 +275,16 @@ if __name__ == "__main__":
     config.model.dvae_config.num_group = (
         output_resolution // config.model.dvae_config.group_size
     )
-    print(f"==> Output resolution: {output_resolution}")
 
     feature_extractor = PointBERTFeatureExtractor(config.model, args.model_ckpt)
-    print("==> Feature extractor initialized")
-
-    all_samples = sorted(s for s in os.listdir(pcd_dir) if s.endswith(".npy"))
-    all_sample_paths = [os.path.join(pcd_dir, s) for s in all_samples]
-
-    # all_n_points = args.in_points
-    # for n_points in all_n_points:
-    n_points = args.in_points
-    os.makedirs(
-        f"{output_dir}/out_{output_resolution}/in_{n_points}",
-        exist_ok=True,
-    )
-
-    print(f"==> Processing dataset with {n_points} input points")
-
+    out_subdir.mkdir(parents=True, exist_ok=True)
     n_layers = feature_extractor.n_transformer_layers
-    rng = np.random.default_rng(args.seed)
     failed_samples = []
 
     for sample_path in tqdm(all_sample_paths, desc="Extracting features"):
-        sample_name = os.path.basename(sample_path).replace(".npy", "")
+        sample_name = Path(sample_path).stem
         try:
-            pcd = load_pcd(sample_path, n_points, rng)
-
+            pcd = load_pcd(sample_path, args.in_points, seed=args.seed)
             features = feature_extractor.extract_features(
                 pcd.unsqueeze(0), return_all_layers=True
             )
@@ -360,11 +311,7 @@ if __name__ == "__main__":
                 "group_centers": features.group_centers.squeeze(0).cpu().numpy(),
             }
 
-            np.savez(
-                f"{args.output_dir}/out_{output_resolution}/in_{n_points}/{sample_name}.npz",
-                **res,
-                **layer_features,
-            )
+            np.savez(out_subdir / f"{sample_name}.npz", **res, **layer_features)
         except Exception as exc:
             failed_samples.append((sample_path, str(exc)))
 
