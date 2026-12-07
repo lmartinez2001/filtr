@@ -1,15 +1,21 @@
 from __future__ import annotations
 
 import argparse
+import io
 import logging
 import shutil
+import tarfile
 import time
+import urllib.request
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import List, Optional
+from typing import Dict, List, Optional, Tuple
+
+import numpy as np
 
 try:
-    from huggingface_hub import HfApi, hf_hub_download, snapshot_download
+    from huggingface_hub import HfApi, hf_hub_url, snapshot_download
+    from huggingface_hub.utils import build_hf_headers
 except ImportError as exc:
     raise ImportError(
         "huggingface_hub is required to download DONUT. "
@@ -20,13 +26,7 @@ except ImportError as exc:
 LOGGER = logging.getLogger("get_donut")
 REPO_ID = "LouisM2001/donut"
 
-METADATA_PATTERNS = ["*.csv", "*.md", "*.txt", "*.json"]
-ONLY_PATTERNS = {
-    "all": ["obj/**", "pcd/**", *METADATA_PATTERNS],
-    "pcd": ["pcd/**", *METADATA_PATTERNS],
-    "obj": ["obj/**", *METADATA_PATTERNS],
-    "metadata": list(METADATA_PATTERNS),
-}
+METADATA_PATTERNS = ["metadata.csv", "README.md", "splits/**"]
 
 
 def _positive_int(value: str) -> int:
@@ -38,7 +38,10 @@ def _positive_int(value: str) -> int:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Download the DONUT dataset from Hugging Face and flatten shard directories.",
+        description=(
+            "Download the DONUT dataset from Hugging Face (WebDataset tar shards on "
+            "main, or legacy v1-legacy layout) and materialize pcd/obj/splits locally."
+        ),
     )
     parser.add_argument(
         "destination",
@@ -49,13 +52,20 @@ def parse_args() -> argparse.Namespace:
         "--revision",
         type=str,
         default="main",
-        help="Dataset revision to download (branch, tag, or commit hash). Default: main.",
+        help="Dataset revision to download (default: main; legacy layout is at v1-legacy).",
     )
     parser.add_argument(
         "--only",
         choices=("all", "pcd", "obj", "metadata"),
         default="all",
-        help="Restrict download to point clouds ('pcd'), meshes ('obj'), root metadata, or 'all'.",
+        help="Restrict extraction to point clouds ('pcd'), meshes ('obj'), metadata/splits, or 'all'.",
+    )
+    parser.add_argument(
+        "--splits",
+        nargs="+",
+        choices=("train", "test"),
+        default=["train", "test"],
+        help="Which WebDataset shard splits to download (default: train test).",
     )
     parser.add_argument(
         "--max_workers",
@@ -67,7 +77,10 @@ def parse_args() -> argparse.Namespace:
         "--max_samples",
         type=_positive_int,
         default=None,
-        help="Download only the first N samples (plus root metadata/splits) for quick testing.",
+        help=(
+            "Stream and materialize only the first N samples per requested split "
+            "(fast, avoids downloading full 1 GB shards; ideal for smoke testing)."
+        ),
     )
     parser.add_argument(
         "--retries",
@@ -101,78 +114,6 @@ def ensure_destination(path: Path) -> None:
     (path / "pcd").mkdir(exist_ok=True)
 
 
-def copy_root_metadata(staging_dir: Path, destination: Path, overwrite: bool) -> None:
-    LOGGER.info("Copying repository metadata files")
-    for item in staging_dir.iterdir():
-        if item.name in {"obj", "pcd", ".cache"}:
-            continue
-
-        target = destination / item.name
-        if item.is_dir():
-            if target.exists():
-                if not overwrite:
-                    raise FileExistsError(
-                        f"Refusing to overwrite existing directory: {target}. "
-                        "Use --overwrite to replace it."
-                    )
-                shutil.rmtree(target)
-            shutil.copytree(item, target)
-        else:
-            if target.exists() and not overwrite:
-                raise FileExistsError(
-                    f"Refusing to overwrite existing file: {target}. "
-                    "Use --overwrite to replace it."
-                )
-            shutil.copy2(item, target)
-
-
-def move_files(
-    flat_source_dir: Path, pattern: str, flat_target_dir: Path, overwrite: bool
-) -> int:
-    if not flat_source_dir.exists():
-        return 0
-    moved = 0
-    for source_path in sorted(flat_source_dir.rglob(pattern)):
-        target_path = flat_target_dir / source_path.name
-        if target_path.exists():
-            if not overwrite:
-                raise FileExistsError(
-                    f"Refusing to overwrite existing file: {target_path}. "
-                    "Use --overwrite to replace it."
-                )
-            target_path.unlink()
-
-        shutil.move(str(source_path), str(target_path))
-        moved += 1
-    return moved
-
-
-def remove_empty_shard_dirs(root: Path) -> None:
-    if not root.exists():
-        return
-    for path in sorted(root.rglob("*"), reverse=True):
-        if path.is_dir() and not any(path.iterdir()):
-            path.rmdir()
-
-
-def flatten_shards(staging_dir: Path, destination: Path, overwrite: bool) -> None:
-    LOGGER.info("Flattening shard directories into %s", destination)
-
-    obj_source_dir = staging_dir / "obj"
-    pcd_source_dir = staging_dir / "pcd"
-    obj_target_dir = destination / "obj"
-    pcd_target_dir = destination / "pcd"
-
-    obj_count = move_files(obj_source_dir, "*.npz", obj_target_dir, overwrite=overwrite)
-    LOGGER.info("Moved %s object files into %s", obj_count, obj_target_dir)
-
-    pcd_count = move_files(pcd_source_dir, "*.npy", pcd_target_dir, overwrite=overwrite)
-    LOGGER.info("Moved %s point-cloud files into %s", pcd_count, pcd_target_dir)
-
-    remove_empty_shard_dirs(obj_source_dir)
-    remove_empty_shard_dirs(pcd_source_dir)
-
-
 def _is_rate_limit_error(exc: Exception) -> bool:
     msg = str(exc).lower()
     return "429" in msg or "rate limit" in msg or "too many requests" in msg
@@ -190,60 +131,260 @@ def _log_rate_limit_guidance() -> None:
     )
 
 
-def _download_subset(
+def _write_mesh_npz(
+    output_path: Path, vertices_bytes: bytes, faces_bytes: bytes, overwrite: bool
+) -> None:
+    if output_path.exists() and not overwrite:
+        return
+    vertices = np.load(io.BytesIO(vertices_bytes))
+    faces = np.load(io.BytesIO(faces_bytes))
+    np.savez_compressed(output_path, vertices=vertices, faces=faces)
+
+
+def _extract_samples_from_tar_stream(
+    tar: tarfile.TarFile,
+    destination: Path,
+    only: str,
+    overwrite: bool,
+    max_samples: Optional[int] = None,
+) -> List[str]:
+    """Extract WebDataset tar entries into ``destination/pcd/{id}.npy`` and ``obj/{id}.npz``."""
+    pcd_dir = destination / "pcd"
+    obj_dir = destination / "obj"
+
+    pending_mesh: Dict[str, Dict[str, bytes]] = {}
+    extracted_ids: List[str] = []
+    seen_ids: set[str] = set()
+
+    for member in tar:
+        if not member.isfile():
+            continue
+        name = Path(member.name).name
+        if "." not in name:
+            continue
+
+        sample_id = name.split(".", 1)[0]
+        suffix = name.split(".", 1)[1]
+
+        if max_samples is not None and sample_id not in seen_ids and len(seen_ids) >= max_samples:
+            break
+
+        if suffix == "pcd.npy" and only in {"all", "pcd"}:
+            extracted_file = tar.extractfile(member)
+            if extracted_file is None:
+                continue
+            target_path = pcd_dir / f"{sample_id}.npy"
+            if not target_path.exists() or overwrite:
+                target_path.write_bytes(extracted_file.read())
+            if sample_id not in seen_ids:
+                seen_ids.add(sample_id)
+                extracted_ids.append(sample_id)
+
+        elif suffix in {"vertices.npy", "faces.npy"} and only in {"all", "obj"}:
+            extracted_file = tar.extractfile(member)
+            if extracted_file is None:
+                continue
+            mesh_buf = pending_mesh.setdefault(sample_id, {})
+            mesh_buf[suffix] = extracted_file.read()
+            if "vertices.npy" in mesh_buf and "faces.npy" in mesh_buf:
+                _write_mesh_npz(
+                    obj_dir / f"{sample_id}.npz",
+                    mesh_buf["vertices.npy"],
+                    mesh_buf["faces.npy"],
+                    overwrite=overwrite,
+                )
+                del pending_mesh[sample_id]
+                if sample_id not in seen_ids:
+                    seen_ids.add(sample_id)
+                    extracted_ids.append(sample_id)
+
+    return extracted_ids
+
+
+def _stream_tar_shard(
+    repo_filename: str,
+    revision: str,
+    destination: Path,
+    only: str,
+    overwrite: bool,
+    max_samples: int,
+    retries: int,
+) -> List[str]:
+    url = hf_hub_url(
+        repo_id=REPO_ID,
+        filename=repo_filename,
+        repo_type="dataset",
+        revision=revision,
+    )
+    headers = build_hf_headers()
+
+    for attempt in range(1, retries + 1):
+        try:
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=60) as response:
+                with tarfile.open(fileobj=response, mode="r|") as tar:
+                    return _extract_samples_from_tar_stream(
+                        tar=tar,
+                        destination=destination,
+                        only=only,
+                        overwrite=overwrite,
+                        max_samples=max_samples,
+                    )
+        except Exception as exc:
+            if _is_rate_limit_error(exc) and attempt < retries:
+                wait_s = 2**attempt
+                LOGGER.warning(
+                    "Rate-limited streaming %s (attempt %s/%s); retrying in %ss...",
+                    repo_filename,
+                    attempt,
+                    retries,
+                    wait_s,
+                )
+                time.sleep(wait_s)
+                continue
+            if _is_rate_limit_error(exc):
+                _log_rate_limit_guidance()
+            raise
+    return []
+
+
+def _copy_metadata_and_splits(
+    staging_dir: Path, destination: Path, overwrite: bool
+) -> None:
+    for item in staging_dir.iterdir():
+        if item.name in {"train", "test", "obj", "pcd", ".cache", ".gitattributes"}:
+            continue
+        target = destination / item.name
+        if item.is_dir():
+            if target.exists():
+                if not overwrite:
+                    continue
+                shutil.rmtree(target)
+            shutil.copytree(item, target)
+        else:
+            if target.exists() and not overwrite:
+                continue
+            shutil.copy2(item, target)
+
+    # Expose full train/val split .txt files at destination root for create_splits.py
+    full_splits_dir = destination / "splits" / "full"
+    if full_splits_dir.exists():
+        for src_name, dst_name in (("train.txt", "train.txt"), ("test.txt", "val.txt")):
+            src = full_splits_dir / src_name
+            dst = destination / dst_name
+            if src.exists() and (not dst.exists() or overwrite):
+                shutil.copy2(src, dst)
+
+
+def _download_webdataset_subset(
     destination: Path,
     revision: str,
     only: str,
+    splits: List[str],
     max_samples: int,
     force_download: bool,
     overwrite: bool,
     retries: int,
 ) -> None:
     api = HfApi()
-    repo_files = sorted(api.list_repo_files(repo_id=REPO_ID, repo_type="dataset", revision=revision))
-
-    root_meta = [
-        f
-        for f in repo_files
-        if "/" not in f and Path(f).suffix in {".csv", ".md", ".txt", ".json"}
-    ]
-    selected_files: List[str] = list(root_meta)
-
-    if only in {"all", "pcd"}:
-        pcd_files = [f for f in repo_files if f.startswith("pcd/") and f.endswith(".npy")]
-        selected_files.extend(pcd_files[:max_samples])
-
-    if only in {"all", "obj"}:
-        obj_files = [f for f in repo_files if f.startswith("obj/") and f.endswith(".npz")]
-        selected_files.extend(obj_files[:max_samples])
-
-    LOGGER.info(
-        "Downloading %s files (only=%s, max_samples=%s) from %s",
-        len(selected_files),
-        only,
-        max_samples,
-        REPO_ID,
+    repo_files = sorted(
+        api.list_repo_files(repo_id=REPO_ID, repo_type="dataset", revision=revision)
     )
 
-    for rel_path in selected_files:
+    with TemporaryDirectory(prefix="donut_meta_", dir=destination.parent) as tmp_dir:
+        staging_dir = Path(tmp_dir) / "meta"
+        snapshot_download(
+            repo_id=REPO_ID,
+            repo_type="dataset",
+            revision=revision,
+            local_dir=staging_dir,
+            allow_patterns=METADATA_PATTERNS,
+            force_download=force_download,
+            max_workers=1,
+        )
+        _copy_metadata_and_splits(staging_dir, destination, overwrite=overwrite)
+
+    if only == "metadata":
+        return
+
+    extracted_by_split: Dict[str, List[str]] = {}
+    for split_name in splits:
+        shards = [
+            f
+            for f in repo_files
+            if f.startswith(f"{split_name}/") and f.endswith(".tar")
+        ]
+        if not shards:
+            LOGGER.warning("No tar shards found for split '%s'", split_name)
+            continue
+        collected: List[str] = []
+        for shard in shards:
+            remaining = max_samples - len(collected)
+            if remaining <= 0:
+                break
+            LOGGER.info(
+                "Streaming up to %s %s samples from %s",
+                remaining,
+                split_name,
+                shard,
+            )
+            ids = _stream_tar_shard(
+                repo_filename=shard,
+                revision=revision,
+                destination=destination,
+                only=only,
+                overwrite=overwrite,
+                max_samples=remaining,
+                retries=retries,
+            )
+            collected.extend(ids)
+        extracted_by_split[split_name] = collected
+        LOGGER.info("Extracted %s samples for split '%s'", len(collected), split_name)
+
+    # Write subset split .txt files so create_splits.py works immediately on the subset
+    subset_splits_dir = destination / "subset_splits"
+    subset_splits_dir.mkdir(exist_ok=True)
+    for split_name, ids in extracted_by_split.items():
+        if not ids:
+            continue
+        out_name = "val.txt" if split_name == "test" else f"{split_name}.txt"
+        (subset_splits_dir / out_name).write_text("\n".join(ids) + "\n", encoding="utf-8")
+
+
+def _download_webdataset_full(
+    destination: Path,
+    revision: str,
+    only: str,
+    splits: List[str],
+    max_workers: int,
+    force_download: bool,
+    overwrite: bool,
+    retries: int,
+) -> None:
+    allow_patterns = list(METADATA_PATTERNS)
+    if only != "metadata":
+        for split_name in splits:
+            allow_patterns.append(f"{split_name}/*.tar")
+
+    with TemporaryDirectory(prefix="donut_download_", dir=destination.parent) as tmp_dir:
+        staging_dir = Path(tmp_dir) / "snapshot"
         for attempt in range(1, retries + 1):
             try:
-                cached_path = Path(
-                    hf_hub_download(
-                        repo_id=REPO_ID,
-                        repo_type="dataset",
-                        filename=rel_path,
-                        revision=revision,
-                        force_download=force_download,
-                    )
+                snapshot_download(
+                    repo_id=REPO_ID,
+                    repo_type="dataset",
+                    revision=revision,
+                    local_dir=staging_dir,
+                    allow_patterns=allow_patterns,
+                    force_download=force_download,
+                    max_workers=max_workers,
                 )
                 break
             except Exception as exc:
                 if _is_rate_limit_error(exc) and attempt < retries:
-                    wait_s = 2**attempt
+                    wait_s = 5 * attempt
                     LOGGER.warning(
-                        "Rate-limited on %s (attempt %s/%s); retrying in %ss...",
-                        rel_path,
+                        "Hit Hugging Face rate limit (attempt %s/%s); retrying in %ss...",
                         attempt,
                         retries,
                         wait_s,
@@ -254,19 +395,64 @@ def _download_subset(
                     _log_rate_limit_guidance()
                 raise
 
-        if rel_path.startswith("pcd/"):
-            target = destination / "pcd" / Path(rel_path).name
-        elif rel_path.startswith("obj/"):
-            target = destination / "obj" / Path(rel_path).name
-        else:
-            target = destination / Path(rel_path).name
+        _copy_metadata_and_splits(staging_dir, destination, overwrite=overwrite)
 
-        if target.exists():
-            if not overwrite:
-                LOGGER.info("Skipping existing file: %s", target)
+        if only != "metadata":
+            tar_files = sorted(staging_dir.rglob("*.tar"))
+            total_extracted = 0
+            for tar_path in tar_files:
+                LOGGER.info("Extracting shard %s", tar_path.name)
+                with tarfile.open(tar_path, mode="r") as tar:
+                    ids = _extract_samples_from_tar_stream(
+                        tar=tar,
+                        destination=destination,
+                        only=only,
+                        overwrite=overwrite,
+                    )
+                    total_extracted += len(ids)
+            LOGGER.info("Extracted %s samples from %s shards", total_extracted, len(tar_files))
+
+
+def _download_legacy_layout(
+    destination: Path,
+    revision: str,
+    only: str,
+    max_workers: int,
+    force_download: bool,
+    overwrite: bool,
+) -> None:
+    legacy_patterns = {
+        "all": ["obj/**", "pcd/**", "*.csv", "*.md", "*.txt", "*.json"],
+        "pcd": ["pcd/**", "*.csv", "*.md", "*.txt", "*.json"],
+        "obj": ["obj/**", "*.csv", "*.md", "*.txt", "*.json"],
+        "metadata": ["*.csv", "*.md", "*.txt", "*.json"],
+    }[only]
+
+    with TemporaryDirectory(prefix="donut_legacy_", dir=destination.parent) as tmp_dir:
+        staging_dir = Path(tmp_dir) / "snapshot"
+        snapshot_download(
+            repo_id=REPO_ID,
+            repo_type="dataset",
+            revision=revision,
+            local_dir=staging_dir,
+            allow_patterns=legacy_patterns,
+            force_download=force_download,
+            max_workers=max_workers,
+        )
+        _copy_metadata_and_splits(staging_dir, destination, overwrite=overwrite)
+
+        for folder, pattern in (("obj", "*.npz"), ("pcd", "*.npy")):
+            src_dir = staging_dir / folder
+            dst_dir = destination / folder
+            if not src_dir.exists():
                 continue
-            target.unlink()
-        shutil.copy2(cached_path, target)
+            for src_file in sorted(src_dir.rglob(pattern)):
+                dst_file = dst_dir / src_file.name
+                if dst_file.exists():
+                    if not overwrite:
+                        continue
+                    dst_file.unlink()
+                shutil.move(str(src_file), str(dst_file))
 
 
 def main() -> int:
@@ -276,67 +462,46 @@ def main() -> int:
     destination = args.destination.expanduser().resolve()
     ensure_destination(destination)
 
-    LOGGER.info("Preparing to download dataset %s into %s", REPO_ID, destination)
+    LOGGER.info(
+        "Preparing to download dataset %s (revision=%s) into %s",
+        REPO_ID,
+        args.revision,
+        destination,
+    )
 
-    if args.max_samples is not None:
-        _download_subset(
+    if args.revision == "v1-legacy":
+        _download_legacy_layout(
             destination=destination,
             revision=args.revision,
             only=args.only,
+            max_workers=args.max_workers,
+            force_download=args.force_download,
+            overwrite=args.overwrite,
+        )
+    elif args.max_samples is not None:
+        _download_webdataset_subset(
+            destination=destination,
+            revision=args.revision,
+            only=args.only,
+            splits=args.splits,
             max_samples=args.max_samples,
             force_download=args.force_download,
             overwrite=args.overwrite,
             retries=args.retries,
         )
-        LOGGER.info("DONUT subset download complete (%s samples)", args.max_samples)
-        return 0
-
-    allow_patterns = ONLY_PATTERNS[args.only]
-    LOGGER.info(
-        "Using Hugging Face Hub snapshot_download (only=%s, max_workers=%s)",
-        args.only,
-        args.max_workers,
-    )
-
-    with TemporaryDirectory(
-        prefix="donut_download_", dir=destination.parent
-    ) as tmp_dir:
-        staging_dir = Path(tmp_dir) / "snapshot"
-        LOGGER.info(
-            "Downloading dataset snapshot to temporary staging directory %s",
-            staging_dir,
+    else:
+        _download_webdataset_full(
+            destination=destination,
+            revision=args.revision,
+            only=args.only,
+            splits=args.splits,
+            max_workers=args.max_workers,
+            force_download=args.force_download,
+            overwrite=args.overwrite,
+            retries=args.retries,
         )
-        for attempt in range(1, args.retries + 1):
-            try:
-                snapshot_download(
-                    repo_id=REPO_ID,
-                    repo_type="dataset",
-                    revision=args.revision,
-                    local_dir=staging_dir,
-                    allow_patterns=allow_patterns,
-                    force_download=args.force_download,
-                    max_workers=args.max_workers,
-                )
-                break
-            except Exception as exc:
-                if _is_rate_limit_error(exc) and attempt < args.retries:
-                    wait_s = 5 * attempt
-                    LOGGER.warning(
-                        "Hit Hugging Face rate limit (attempt %s/%s); retrying in %ss...",
-                        attempt,
-                        args.retries,
-                        wait_s,
-                    )
-                    time.sleep(wait_s)
-                    continue
-                if _is_rate_limit_error(exc):
-                    _log_rate_limit_guidance()
-                raise
 
-        copy_root_metadata(staging_dir, destination, overwrite=args.overwrite)
-        flatten_shards(staging_dir, destination, overwrite=args.overwrite)
-
-    LOGGER.info("DONUT dataset download and unsharding complete")
+    LOGGER.info("DONUT dataset download complete")
     return 0
 
 
