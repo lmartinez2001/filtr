@@ -1,4 +1,4 @@
-"""Evaluate a trained FILTR checkpoint with paper metrics (W2, dB, PIE)."""
+"""Evaluate a trained FILTR checkpoint using paper metrics (W2, dB, PIE)."""
 
 from __future__ import annotations
 
@@ -18,8 +18,9 @@ from omegaconf import OmegaConf
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
-from util.logging_utils import configure_logging
-from util.metrics import evaluate_diagram_pair
+from topology.metrics import evaluate_diagram_pair
+from training.engine import forward_batch
+from training.tracking import configure_logging
 
 LOGGER = logging.getLogger("eval")
 
@@ -28,66 +29,21 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Evaluate a FILTR checkpoint using W2, Bottleneck (dB), and PIE."
     )
-    parser.add_argument(
-        "--checkpoint",
-        type=Path,
-        required=True,
-        help="Path to checkpoint file (e.g. experiments/donut_pbert/best.pth).",
-    )
+    parser.add_argument("--checkpoint", type=Path, required=True, help="Checkpoint .pth file.")
     parser.add_argument(
         "--config",
         type=Path,
         default=None,
-        help="Path to saved experiment config.yaml (defaults to <checkpoint_dir>/config.yaml).",
+        help="Experiment config.yaml (defaults to <checkpoint_dir>/config.yaml).",
     )
-    parser.add_argument(
-        "--split",
-        choices=("val", "train"),
-        default="val",
-        help="Dataset split block in config.yaml to evaluate (default: val).",
-    )
-    parser.add_argument(
-        "--index_filename",
-        type=str,
-        default=None,
-        help="Optional override for dataset manifest filename (e.g. test manifest).",
-    )
-    parser.add_argument(
-        "--data_root",
-        type=str,
-        default=None,
-        help="Optional override for dataset root directory.",
-    )
-    parser.add_argument(
-        "--batch_size",
-        type=int,
-        default=None,
-        help="Optional batch size override.",
-    )
-    parser.add_argument(
-        "--device",
-        type=str,
-        default=None,
-        help="Device override (e.g. 'cpu' or 'cuda').",
-    )
-    parser.add_argument(
-        "--exist_threshold",
-        type=float,
-        default=0.5,
-        help="Existence probability threshold for filtering predicted pairs (default: 0.5).",
-    )
-    parser.add_argument(
-        "--max_samples",
-        type=int,
-        default=None,
-        help="Optional limit on number of evaluated samples (useful for smoke tests).",
-    )
-    parser.add_argument(
-        "--output_json",
-        type=Path,
-        default=None,
-        help="Optional path to save aggregated evaluation metrics as JSON.",
-    )
+    parser.add_argument("--split", choices=("val", "train"), default="val", help="Split to evaluate.")
+    parser.add_argument("--index_filename", type=str, default=None, help="Override manifest filename.")
+    parser.add_argument("--data_root", type=str, default=None, help="Override dataset root directory.")
+    parser.add_argument("--batch_size", type=int, default=None, help="Override evaluation batch size.")
+    parser.add_argument("--device", type=str, default=None, help="Device override ('cpu' or 'cuda').")
+    parser.add_argument("--exist_threshold", type=float, default=0.5, help="Existence threshold in [0, 1].")
+    parser.add_argument("--max_samples", type=int, default=None, help="Limit number of evaluated samples.")
+    parser.add_argument("--output_json", type=Path, default=None, help="Optional JSON output path.")
     return parser.parse_args()
 
 
@@ -96,24 +52,23 @@ def evaluate_checkpoint(
     model: torch.nn.Module,
     data_loader: DataLoader,
     device: torch.device,
-    is_end2end: bool = False,
     exist_threshold: float = 0.5,
     max_samples: Optional[int] = None,
 ) -> Dict[str, Any]:
+    """Run inference over ``data_loader`` and aggregate mean W2, dB, PIE, and batch latency."""
+    if not (0.0 <= exist_threshold <= 1.0):
+        raise ValueError(f"exist_threshold must be in [0, 1], got {exist_threshold}.")
+    if max_samples is not None and max_samples < 1:
+        raise ValueError(f"max_samples must be >= 1 or None, got {max_samples}.")
+
     model.eval()
-    totals = defaultdict(float)
+    totals: Dict[str, float] = defaultdict(float)
     n_samples = 0
     batch_times_ms = []
 
     for batch in tqdm(data_loader, desc="Evaluating", unit="batch"):
         t0 = time.perf_counter()
-        if is_end2end:
-            inputs = batch["pcd"].to(device)
-            outputs = model(inputs)
-        else:
-            tokens = batch["tokens"].to(device)
-            pos = batch["pos_embeddings"].to(device)
-            outputs = model(features=tokens, pos=pos)
+        outputs = forward_batch(model, batch, device)
         if device.type == "cuda":
             torch.cuda.synchronize(device)
         batch_times_ms.append((time.perf_counter() - t0) * 1000.0)
@@ -124,14 +79,13 @@ def evaluate_checkpoint(
         for idx, gt_tensor in enumerate(batch["pairs"]):
             if max_samples is not None and n_samples >= max_samples:
                 break
-            gt_pairs = gt_tensor.cpu().numpy()
-            sample_metrics = evaluate_diagram_pair(
-                gt_pairs=gt_pairs,
+            metrics = evaluate_diagram_pair(
+                gt_pairs=gt_tensor.cpu().numpy(),
                 pred_pairs=pred_pairs_batch[idx],
                 pred_exist_probs=pred_probs_batch[idx],
                 exist_threshold=exist_threshold,
             )
-            for k, v in sample_metrics.items():
+            for k, v in metrics.items():
                 totals[k] += v
             n_samples += 1
 
@@ -173,7 +127,9 @@ def main() -> int:
 
     model = instantiate(cfg.model.network)
     checkpoint = torch.load(ckpt_path, map_location=device)
-    state_dict = checkpoint["model"] if isinstance(checkpoint, dict) and "model" in checkpoint else checkpoint
+    state_dict = (
+        checkpoint["model"] if isinstance(checkpoint, dict) and "model" in checkpoint else checkpoint
+    )
     model.load_state_dict(state_dict, strict=True)
     model.to(device)
 
@@ -185,6 +141,9 @@ def main() -> int:
     dataset = instantiate(OmegaConf.create(dataset_cfg))
 
     batch_size = args.batch_size or int(cfg.training.batch_size)
+    if batch_size < 1:
+        raise ValueError(f"batch_size must be >= 1, got {batch_size}.")
+
     loader = DataLoader(
         dataset,
         batch_size=batch_size,
@@ -194,12 +153,10 @@ def main() -> int:
         num_workers=0,
     )
 
-    is_end2end = bool(cfg.model.get("is_end2end", False))
     results = evaluate_checkpoint(
         model=model,
         data_loader=loader,
         device=device,
-        is_end2end=is_end2end,
         exist_threshold=args.exist_threshold,
         max_samples=args.max_samples,
     )
