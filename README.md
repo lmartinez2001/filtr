@@ -1,19 +1,30 @@
 <h1 align="center">FILTR: Extracting Topological Features from Pretrained 3D Models</h1>
 
-<p align="center"><strong>CVPR 2026 (Oral)</strong></p>
+<p align="center">
+  <strong>CVPR 2026 (Oral)</strong> &nbsp;·&nbsp; Louis Martinez &nbsp;·&nbsp; Maks Ovsjanikov
+</p>
 
 <p align="center">
+  <a href="https://arxiv.org/abs/2604.22334">
+    <img src="https://img.shields.io/badge/arXiv-2604.22334-b31b1b?style=flat&logo=arxiv&logoColor=white&labelColor=1f2937" alt="arXiv 2604.22334">
+  </a>
   <a href="https://filtr-topology.github.io/">
-    <img src="https://img.shields.io/badge/Project_Website-FILTR-0A7E8C?style=for-the-badge" alt="Project Website">
+    <img src="https://img.shields.io/badge/Project-Website-2563eb?style=flat&logo=githubpages&logoColor=white&labelColor=1f2937" alt="Project Website">
   </a>
   <a href="https://huggingface.co/datasets/LouisM2001/donut">
-    <img src="https://img.shields.io/badge/Dataset-Donut-F59E0B?style=for-the-badge" alt="Dataset">
+    <img src="https://img.shields.io/badge/Dataset-DONUT-d97706?style=flat&logo=huggingface&logoColor=white&labelColor=1f2937" alt="DONUT Dataset">
   </a>
-  <a href="https://arxiv.org/abs/2604.22334">
-    <img src="https://img.shields.io/badge/arXiv-B31B1B?style=for-the-badge&logo=arxiv" alt="arXiv Paper">
+  <a href="https://github.com/lmartinez2001/filtr/actions/workflows/tests.yml">
+    <img src="https://img.shields.io/github/actions/workflow/status/lmartinez2001/filtr/tests.yml?branch=main&style=flat&logo=githubactions&logoColor=white&label=CI&labelColor=1f2937" alt="CI Tests">
+  </a>
+  <a href="pyproject.toml">
+    <img src="https://img.shields.io/badge/Python-3.10+-3776ab?style=flat&logo=python&logoColor=white&labelColor=1f2937" alt="Python 3.10+">
+  </a>
+  <a href="https://docs.astral.sh/uv/">
+    <img src="https://img.shields.io/badge/uv-locked-6d28d9?style=flat&logo=uv&logoColor=white&labelColor=1f2937" alt="Managed with uv">
   </a>
   <a href="LICENSE">
-    <img src="https://img.shields.io/badge/License-MIT-22C55E?style=for-the-badge" alt="MIT License">
+    <img src="https://img.shields.io/badge/License-MIT-475569?style=flat&labelColor=1f2937" alt="MIT License">
   </a>
 </p>
 
@@ -40,28 +51,20 @@ eval.py       # Checkpoint evaluation CLI (W2, dB, PIE)
 
 ## Installation
 
-Works on Python 3.9+ with any modern PyTorch (CPU, CUDA 12.x, or MPS):
+FILTR uses [`uv`](https://docs.astral.sh/uv/) for fast, reproducible environments on Python 3.10+ (CPU, CUDA, or MPS):
 
 ```bash
 git clone https://github.com/lmartinez2001/filtr.git
 cd filtr
 
-# Install dependencies and editable package
-pip install -r requirements.txt
-pip install --no-deps -e .
-```
-
-For reproducible pinned versions, pass `constraints.txt`:
-
-```bash
-pip install -r requirements.txt -c constraints.txt
-pip install --no-deps -e .
+# Create .venv and install locked dependencies + editable package
+uv sync --frozen
 ```
 
 Run the test suite (including numerical parity tests for all 5 pretrained backbones):
 
 ```bash
-pytest
+uv run pytest
 ```
 
 ## 1. Download Pretrained Backbone Checkpoints
@@ -69,7 +72,7 @@ pytest
 Inspect the exact checkpoint filenames expected under `ckpts/`:
 
 ```bash
-python3 preprocess/download_checkpoints.py --list
+uv run python preprocess/download_checkpoints.py --list
 ```
 
 | Backbone key | Expected filename under `ckpts/` | Upstream source | License |
@@ -83,8 +86,8 @@ python3 preprocess/download_checkpoints.py --list
 Download and verify checkpoints:
 
 ```bash
-python3 preprocess/download_checkpoints.py ckpts
-python3 preprocess/download_checkpoints.py ckpts --verify
+uv run python preprocess/download_checkpoints.py ckpts
+uv run python preprocess/download_checkpoints.py ckpts --verify
 ```
 
 ## 2. Download DONUT
@@ -92,20 +95,20 @@ python3 preprocess/download_checkpoints.py ckpts --verify
 Authenticate with Hugging Face first to avoid anonymous API rate limits:
 
 ```bash
-hf auth login
+uv run hf auth login
 ```
 
 Download DONUT (supports the current WebDataset `.tar` shards on `main`, and `--revision v1-legacy`):
 
 ```bash
 # Full dataset (point clouds + meshes + splits)
-python3 preprocess/datasets/get_donut.py data/donut
+uv run python preprocess/datasets/get_donut.py data/donut
 
 # Point clouds and splits only
-python3 preprocess/datasets/get_donut.py data/donut --only pcd
+uv run python preprocess/datasets/get_donut.py data/donut --only pcd
 
 # Fast smoke subset (streams only 16 samples per split without downloading full shards)
-python3 preprocess/datasets/get_donut.py data/donut --only pcd --max_samples 16
+uv run python preprocess/datasets/get_donut.py data/donut --only pcd --max_samples 16
 ```
 
 ## 3. Extract Pretrained Backbone Features
@@ -113,7 +116,7 @@ python3 preprocess/datasets/get_donut.py data/donut --only pcd --max_samples 16
 All 5 backbones (`pbert`, `pmae`, `pcpmae`, `pgpt`, `p2vec`) run in pure PyTorch with standardized output paths (`data/donut/features/<backbone>/out_2048/in_1024/`) and `.npz` keys:
 
 ```bash
-python3 preprocess/features_extraction/extract_backbone_features.py \
+uv run python preprocess/features_extraction/extract_backbone_features.py \
   --backbone pmae \
   --model_ckpt ckpts/pointmae_pretrain.pth \
   --pcd_dir data/donut/pcd \
@@ -132,7 +135,7 @@ All preprocessing scripts deterministically subsample each point cloud to `--n_p
 $\alpha$-filtration diagrams (default in the paper):
 
 ```bash
-python3 preprocess/topology/compute_alpha_diagrams.py \
+uv run python preprocess/topology/compute_alpha_diagrams.py \
   --pcd_dir data/donut/pcd \
   --output_dir data/donut/diagrams_alpha \
   --n_points 1024 \
@@ -148,7 +151,7 @@ Vietoris-Rips diagrams:
 > Computing a dense 2-skeleton Rips complex on full 8,192-point clouds with `--max_edge_length 2.0` creates up to $\binom{8192}{3} \approx 9\times 10^{10}$ triangles and can exhaust 500+ GB of RAM. Always subsample (`--n_points 1024`), keep `--n_workers <= 2`, and use a bounded `--max_edge_length` (e.g. `0.5`) or Gudhi's `--sparse 0.1` approximation.
 
 ```bash
-python3 preprocess/topology/compute_rips_diagrams.py \
+uv run python preprocess/topology/compute_rips_diagrams.py \
   --pcd_dir data/donut/pcd \
   --output_dir data/donut/diagrams_rips \
   --n_points 1024 \
@@ -164,7 +167,7 @@ python3 preprocess/topology/compute_rips_diagrams.py \
 
 ```bash
 # Frozen pretrained features (e.g. Point-MAE)
-python3 preprocess/datasets/create_splits.py \
+uv run python preprocess/datasets/create_splits.py \
   --diagram_dir data/donut/diagrams_alpha \
   --pcd_dir data/donut/pcd \
   --tokens_dir data/donut/features/pmae/out_2048/in_1024 \
@@ -175,7 +178,7 @@ python3 preprocess/datasets/create_splits.py \
   --overwrite
 
 # End-to-end baselines (no precomputed tokens required)
-python3 preprocess/datasets/create_splits.py \
+uv run python preprocess/datasets/create_splits.py \
   --diagram_dir data/donut/diagrams_alpha \
   --pcd_dir data/donut/pcd \
   --split_dir data/donut \
@@ -190,8 +193,8 @@ python3 preprocess/datasets/create_splits.py \
 ### Frozen Pretrained Encoder
 
 ```bash
-python3 train.py exp_name=donut_pmae dataset.backbone=pmae
-python3 train.py exp_name=donut_pbert_rips dataset=donut_rips
+uv run python train.py exp_name=donut_pmae dataset.backbone=pmae
+uv run python train.py exp_name=donut_pbert_rips dataset=donut_rips
 ```
 
 ### End-to-End Baselines
@@ -199,7 +202,7 @@ python3 train.py exp_name=donut_pbert_rips dataset=donut_rips
 Choose `baseline=pointnet|pointnet2|dgcnn|repsurf`:
 
 ```bash
-python3 train.py \
+uv run python train.py \
   exp_name=donut_e2e_dgcnn \
   model=filtr_end2end \
   dataset=donut_end2end \
@@ -210,16 +213,16 @@ python3 train.py \
 
 ```bash
 # Keep last.pth, best.pth, and the 3 most recent periodic checkpoints
-python3 train.py exp_name=donut_pmae training.save_every=10 training.keep_last_n=3
+uv run python train.py exp_name=donut_pmae training.save_every=10 training.keep_last_n=3
 
 # Log to Weights & Biases (supports WANDB_API_KEY, WANDB_ENTITY, WANDB_PROJECT, WANDB_MODE=offline)
-python3 train.py exp_name=donut_pmae logger=wandb logger.project=FILTR logger.group=alpha
+uv run python train.py exp_name=donut_pmae logger=wandb logger.project=FILTR logger.group=alpha
 ```
 
 ## 7. Evaluate ($W_2$, $d_B$, PIE)
 
 ```bash
-python3 eval.py \
+uv run python eval.py \
   --checkpoint experiments/donut_pmae/best.pth \
   --split val \
   --exist_threshold 0.5 \
@@ -229,10 +232,10 @@ python3 eval.py \
 ## Storage & Troubleshooting
 
 - **Disk usage**: Check with `du -sh experiments/* data/donut/* wandb/ 2>/dev/null`; limit checkpoint sprawl via `training.keep_last_n=2` or `training.save_best_only=true`.
-- **Hugging Face `429` rate limits**: Run `hf auth login`, keep `--max_workers 1`, rerun `get_donut.py` to resume from cache, or clone via Git LFS (`git lfs install && git clone https://huggingface.co/datasets/LouisM2001/donut`).
-- **Google Drive `gdown` failures**: Run with `--skip-google-drive`, place `PCP-MAE-300.pth` / `pointgpt_pretrained.pth` manually under `ckpts/`, and check with `python3 preprocess/download_checkpoints.py ckpts --verify`.
+- **Hugging Face `429` rate limits**: Run `uv run hf auth login`, keep `--max_workers 1`, rerun `get_donut.py` to resume from cache, or clone via Git LFS (`git lfs install && git clone https://huggingface.co/datasets/LouisM2001/donut`).
+- **Google Drive `gdown` failures**: Run with `--skip-google-drive`, place `PCP-MAE-300.pth` / `pointgpt_pretrained.pth` manually under `ckpts/`, and check with `uv run python preprocess/download_checkpoints.py ckpts --verify`.
 - **Rips OOM**: Use `--n_points 1024`, `--n_workers 2`, and `--max_edge_length 0.5` (and/or `--sparse 0.1`).
-- **Optional RepSurf CUDA ops**: RepSurf works on CPU/GPU out of the box with `cuda_ops: false`. To build its optional CUDA `pointops` extension locally: `cd models/baselines/repsurf/modules/pointops && python3 setup.py install --user`.
+- **Optional RepSurf CUDA ops**: RepSurf works on CPU/GPU out of the box with `cuda_ops: false`. To build its optional CUDA `pointops` extension locally: `uv run --no-build-isolation python models/baselines/repsurf/modules/pointops/setup.py build_ext --inplace`.
 
 ## Citation
 
