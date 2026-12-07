@@ -1,4 +1,4 @@
-"""Unified CLI for extracting standardized patch/block features from pretrained 3D backbones."""
+"""Unified pure-PyTorch CLI for extracting standardized patch/block features from pretrained 3D backbones."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from backbones import BACKBONE_SPECS, get_backbone_spec
-from preprocess.features_extraction.extractors import build_extractor
+from backbones.encoders import load_backbone_extractor
 from topology.point_cloud import (
     normalize_point_cloud,
     subsample_point_cloud,
@@ -45,14 +45,18 @@ def parse_arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Extract standardized backbone features for FILTR.")
     parser.add_argument("--backbone", choices=tuple(BACKBONE_SPECS.keys()), required=True, help="Backbone key.")
     parser.add_argument("--model_ckpt", type=Path, default=None, help="Override backbone checkpoint path.")
-    parser.add_argument("--model_config", type=Path, default=None, help="Override upstream YAML config path.")
-    parser.add_argument("--dvae_ckpt", type=Path, default=None, help="Point-BERT dVAE checkpoint (pbert only).")
+    parser.add_argument("--dvae_ckpt", type=Path, default=None, help="Optional Point-BERT dVAE checkpoint.")
     parser.add_argument("--pcd_dir", type=Path, required=True, help="Directory of .npy point clouds.")
     parser.add_argument("--output_dir", type=Path, required=True, help="Base output directory.")
     parser.add_argument("--in_points", type=int, default=1024, help="Input points sampled per cloud.")
-    parser.add_argument("--out_points", type=int, default=2048, help="Effective resolution for patch count.")
+    parser.add_argument("--out_points", type=int, default=2048, help="Effective resolution for patch count (G = out_points // group_size).")
     parser.add_argument("--seed", type=int, default=0, help="Base seed for deterministic subsampling.")
-    parser.add_argument("--device", type=str, default="cuda", help="Torch device (default: cuda).")
+    parser.add_argument(
+        "--device",
+        type=str,
+        default="cuda" if torch.cuda.is_available() else "cpu",
+        help="Torch device (default: cuda if available, else cpu).",
+    )
     parser.add_argument("--overwrite", action="store_true", help="Recompute existing .npz files.")
     parser.add_argument("--dry_run", action="store_true", help="Validate inputs without loading weights.")
     return parser.parse_args()
@@ -63,15 +67,25 @@ def main() -> int:
     args = parse_arguments()
     spec = get_backbone_spec(args.backbone)
 
-    if args.in_points < 1 or args.out_points < 1:
-        raise ValueError("in_points and out_points must be positive integers.")
+    if args.in_points < 1 or args.out_points < spec.group_size:
+        raise ValueError(f"in_points must be >= 1 and out_points >= {spec.group_size}.")
     if not args.pcd_dir.is_dir():
         raise NotADirectoryError(f"Point cloud directory not found: {args.pcd_dir}")
 
     sample_paths = sorted(args.pcd_dir.glob("*.npy"))
     out_subdir = resolve_output_subdir(args.output_dir, spec.key, args.out_points, args.in_points)
     ckpt_path = args.model_ckpt or Path(spec.default_ckpt)
-    LOGGER.info("Backbone=%s (%s) | samples=%s | output=%s", spec.key, spec.display_name, len(sample_paths), out_subdir)
+    num_groups = args.out_points // spec.group_size
+
+    LOGGER.info(
+        "Backbone=%s (%s) | samples=%s | groups=%sx%s | output=%s",
+        spec.key,
+        spec.display_name,
+        len(sample_paths),
+        num_groups,
+        spec.group_size,
+        out_subdir,
+    )
 
     if args.dry_run:
         if sample_paths:
@@ -81,14 +95,15 @@ def main() -> int:
             LOGGER.warning("[DRY RUN] No .npy files found in %s", args.pcd_dir)
         return 0
 
-    extract_fn = build_extractor(
-        spec=spec,
-        ckpt_path=ckpt_path,
-        config_path=args.model_config,
+    extractor = load_backbone_extractor(
+        backbone_key=spec.key,
+        checkpoint_path=ckpt_path,
+        num_groups=num_groups,
+        group_size=spec.group_size,
+        device=args.device,
         dvae_ckpt=args.dvae_ckpt,
-        out_points=args.out_points,
-        device=torch.device(args.device),
     )
+    device = torch.device(args.device)
     out_subdir.mkdir(parents=True, exist_ok=True)
 
     failed: List[Tuple[str, str]] = []
@@ -97,8 +112,8 @@ def main() -> int:
         if out_path.exists() and not args.overwrite:
             continue
         try:
-            pcd = load_normalized_pcd(sample_path, args.in_points, seed=args.seed)
-            payload = extract_fn(pcd.unsqueeze(0))
+            pcd = load_normalized_pcd(sample_path, args.in_points, seed=args.seed).unsqueeze(0).to(device)
+            payload = extractor.extract(pcd)
             payload["sample_name"] = sample_path.stem
             np.savez(out_path, **payload)
         except Exception as exc:

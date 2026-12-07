@@ -22,52 +22,43 @@ class CheckpointSpec:
 class BackboneSpec:
     key: str
     display_name: str
-    submodule_dir: str
     default_ckpt: str
-    default_config: Optional[str]
     has_cls_token: bool
     n_blocks: int = 12
+    embed_dim: int = 384
+    num_heads: int = 6
+    group_size: int = 32
 
 
 BACKBONE_SPECS: Dict[str, BackboneSpec] = {
     "pbert": BackboneSpec(
         key="pbert",
         display_name="Point-BERT",
-        submodule_dir="third_party/pointbert",
         default_ckpt="ckpts/Point-BERT.pth",
-        default_config="third_party/pointbert/cfgs/Mixup_models/Point-BERT.yaml",
         has_cls_token=True,
     ),
     "pmae": BackboneSpec(
         key="pmae",
         display_name="Point-MAE",
-        submodule_dir="third_party/pointmae",
         default_ckpt="ckpts/pointmae_pretrain.pth",
-        default_config="third_party/pointmae/cfgs/pretrain.yaml",
         has_cls_token=False,
     ),
     "pcpmae": BackboneSpec(
         key="pcpmae",
         display_name="PCP-MAE",
-        submodule_dir="third_party/pcpmae",
         default_ckpt="ckpts/PCP-MAE-300.pth",
-        default_config="third_party/pcpmae/cfgs/pretrain.yaml",
         has_cls_token=False,
     ),
     "pgpt": BackboneSpec(
         key="pgpt",
         display_name="PointGPT",
-        submodule_dir="third_party/pointgpt",
         default_ckpt="ckpts/pointgpt_pretrained.pth",
-        default_config="third_party/pointgpt/cfgs/PointGPT-S/pretrain.yaml",
         has_cls_token=False,
     ),
     "p2vec": BackboneSpec(
         key="p2vec",
         display_name="point2vec",
-        submodule_dir="third_party/point2vec",
         default_ckpt="ckpts/point2vec_pretrained.pth",
-        default_config=None,
         has_cls_token=False,
     ),
 }
