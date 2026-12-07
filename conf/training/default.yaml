@@ -1,7 +1,10 @@
-epochs: 200
+epochs: 250
 batch_size: 64
 clip_max_norm: 10.0
 eval_every: 10
+save_every: 10
+keep_last_n: null
+save_best_only: false
 num_workers: 1
 resume_from: null
 load_weights_only: false

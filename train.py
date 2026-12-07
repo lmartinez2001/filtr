@@ -1,29 +1,29 @@
-import time
-import yaml
-import torch
-import hydra
-import random
+from __future__ import annotations
+
 import datetime
 import logging
-import numpy as np
-import util.misc as utils
-
+import random
+import re
+import time
 from pathlib import Path
-from torch.utils.data import DataLoader
-from omegaconf import DictConfig, OmegaConf
-from util.logging_utils import configure_logging
-from hydra.utils import instantiate, to_absolute_path
-from torch.optim.lr_scheduler import CosineAnnealingLR, LinearLR, SequentialLR
-from util.monitor import get_model_complexity_info, get_e2e_model_complexity_info
-from engine import evaluate, train_one_epoch, evaluate_end2end, train_one_epoch_end2end
-from util.logging_utils import StepLogger, DefaultLogger, WandbLogger
+from typing import List, Optional
 
-try:
-    import wandb
-except ImportError:
-    wandb = None
+import hydra
+import numpy as np
+import torch
+import yaml
+from hydra.utils import instantiate, to_absolute_path
+from omegaconf import DictConfig, OmegaConf
+from torch.optim.lr_scheduler import CosineAnnealingLR, LinearLR, SequentialLR
+from torch.utils.data import DataLoader
+
+from engine import evaluate, evaluate_end2end, train_one_epoch, train_one_epoch_end2end
+from util.logging_utils import DefaultLogger, StepLogger, WandbLogger, configure_logging
+from util.monitor import get_e2e_model_complexity_info, get_model_complexity_info
 
 logger = logging.getLogger(__name__)
+
+PERIODIC_CKPT_PATTERN = re.compile(r"^checkpoint(\d+)\.pth$")
 
 
 def build_logger(cfg: DictConfig):
@@ -33,11 +33,41 @@ def build_logger(cfg: DictConfig):
         return DefaultLogger()
     if logger_name == "wandb":
         return WandbLogger(
-            project=cfg.logger.project,
+            project=cfg.logger.get("project", None),
             config=OmegaConf.to_container(cfg, resolve=True),
             run_name=cfg.exp_name,
+            entity=cfg.logger.get("entity", None),
+            group=cfg.logger.get("group", None),
+            tags=cfg.logger.get("tags", None),
+            notes=cfg.logger.get("notes", None),
+            mode=cfg.logger.get("mode", None),
         )
     raise ValueError(f"Unknown logger type: {logger_name}")
+
+
+def prune_periodic_checkpoints(output_dir: Path, keep_last_n: Optional[int]) -> List[Path]:
+    """Delete oldest ``checkpointXXXX.pth`` files when more than ``keep_last_n`` exist.
+
+    Returns the list of removed checkpoint paths. Does not touch ``last.pth`` or ``best.pth``.
+    """
+    if keep_last_n is None:
+        return []
+    if keep_last_n < 0:
+        raise ValueError(f"keep_last_n must be >= 0 or None, got {keep_last_n}")
+
+    periodic = []
+    for path in output_dir.iterdir():
+        match = PERIODIC_CKPT_PATTERN.match(path.name)
+        if match and path.is_file():
+            periodic.append((int(match.group(1)), path))
+
+    periodic.sort(key=lambda item: item[0])
+    to_remove = periodic if keep_last_n == 0 else periodic[:-keep_last_n]
+    removed: List[Path] = []
+    for _, path in to_remove:
+        path.unlink(missing_ok=True)
+        removed.append(path)
+    return removed
 
 
 @hydra.main(config_path="conf", config_name="config", version_base=None)
@@ -65,7 +95,7 @@ def main(cfg: DictConfig):
         train_set,
         batch_size=cfg.training.batch_size,
         shuffle=True,
-        drop_last=True,
+        drop_last=len(train_set) >= cfg.training.batch_size,
         collate_fn=train_set.collate_fn,
         num_workers=cfg.training.num_workers,
         worker_init_fn=seed_worker,
@@ -77,7 +107,7 @@ def main(cfg: DictConfig):
         val_set,
         batch_size=cfg.training.batch_size,
         shuffle=False,
-        drop_last=True,  # To change later on
+        drop_last=False,
         collate_fn=val_set.collate_fn,
         num_workers=cfg.training.num_workers,
         worker_init_fn=seed_worker,
@@ -118,7 +148,8 @@ def main(cfg: DictConfig):
 
     # ==> Compute FLOPs
     if cfg.model.get("is_end2end", False):
-        dummy_pts = torch.randn(1, 1024, 3).to(device)
+        sample_pcd_shape = train_set[0]["pcd"].shape
+        dummy_pts = torch.randn(1, *sample_pcd_shape).to(device)
         get_e2e_model_complexity_info(model=model, inputs=dummy_pts)
     else:
         sample = train_set[0]
@@ -142,13 +173,17 @@ def main(cfg: DictConfig):
 
     n_parameters = sum(p.numel() for p in model.parameters() if p.requires_grad)
     logger.info("Number of training params: %s", n_parameters)
-    logger.info("Using losses: %s", "".join([f"{loss}, " for loss in criterion.losses]))
+    logger.info("Using losses: %s", ", ".join(criterion.losses))
     logger.info("Starting training for %s epochs", cfg.training.epochs)
     start_time = time.time()
     total_epochs = cfg.training.epochs
+    eval_every = cfg.training.eval_every
+    save_every = cfg.training.get("save_every", eval_every)
+    keep_last_n = cfg.training.get("keep_last_n", None)
+    save_best_only = cfg.training.get("save_best_only", False)
     track_cuda_memory = device.type == "cuda"
+
     for epoch in range(start_epoch, total_epochs):
-        # print(f"==> Starting epoch {epoch+1}/{total_epochs}")
         if track_cuda_memory:
             torch.cuda.reset_accumulated_memory_stats(device)
         epoch_start = time.time()
@@ -189,26 +224,10 @@ def main(cfg: DictConfig):
 
         run_logger.log(log_payload, step=step_logger.global_step)
 
-        # ==> Save checkpoints
-        checkpoint_paths = [output_dir / "last.pth"]
-        if epoch % cfg.training.eval_every == 0:
-            checkpoint_paths.append(output_dir / f"checkpoint{epoch:04}.pth")
-        for checkpoint_path in checkpoint_paths:
-            save_checkpoint(
-                checkpoint_path=checkpoint_path,
-                model=model,
-                optimizer=optimizer,
-                scheduler=lr_scheduler,
-                epoch=epoch,
-                global_step=step_logger.global_step,
-                best_metric_name=best_metric_name,
-                best_mode=best_mode,
-                best_metric_value=best_metric_value,
-            )
-
-        # ==> Evauation
-        val_stats = None
-        if epoch % cfg.training.eval_every == 0:
+        # ==> Evaluation (periodic + final epoch)
+        is_last_epoch = epoch == total_epochs - 1
+        should_eval = (eval_every > 0 and epoch % eval_every == 0) or is_last_epoch
+        if should_eval:
             logger.info("Starting evaluation")
             if cfg.model.get("is_end2end", False):
                 val_stats, figs = evaluate_end2end(
@@ -254,8 +273,21 @@ def main(cfg: DictConfig):
                     best_mode=best_mode,
                     best_metric_value=best_metric_value,
                 )
+                logger.info(
+                    "Saved new best checkpoint to %s using %s=%s",
+                    best_checkpoint_path,
+                    best_metric_name,
+                    best_metric_value,
+                )
+
+        # ==> Save checkpoints (after evaluation so best_metric_value is up to date)
+        if not save_best_only:
+            checkpoint_paths = [output_dir / "last.pth"]
+            if save_every is not None and save_every > 0 and (epoch % save_every == 0 or is_last_epoch):
+                checkpoint_paths.append(output_dir / f"checkpoint{epoch:04}.pth")
+            for checkpoint_path in checkpoint_paths:
                 save_checkpoint(
-                    checkpoint_path=output_dir / "last.pth",
+                    checkpoint_path=checkpoint_path,
                     model=model,
                     optimizer=optimizer,
                     scheduler=lr_scheduler,
@@ -265,12 +297,7 @@ def main(cfg: DictConfig):
                     best_mode=best_mode,
                     best_metric_value=best_metric_value,
                 )
-                logger.info(
-                    "Saved new best checkpoint to %s using %s=%s",
-                    best_checkpoint_path,
-                    best_metric_name,
-                    best_metric_value,
-                )
+            prune_periodic_checkpoints(output_dir, keep_last_n)
 
     total_time = time.time() - start_time
     total_time_str = str(datetime.timedelta(seconds=int(total_time)))
@@ -282,30 +309,51 @@ def main(cfg: DictConfig):
 def build_scheduler(
     optimizer: torch.optim.Optimizer, cfg: DictConfig, steps_per_epoch: int
 ):
-    total_steps = cfg.training.epochs * steps_per_epoch
-    warmup_steps = cfg.scheduler.warmup_epochs * steps_per_epoch
+    if cfg.scheduler.type == "none":
+        logger.info("No scheduler is used.")
+        return None
+    if cfg.scheduler.type != "cosine":
+        raise ValueError(f"Unknown scheduler type: {cfg.scheduler.type}")
 
-    if cfg.scheduler.type == "cosine":
-        warmup_scheduler = LinearLR(
+    total_steps = cfg.training.epochs * steps_per_epoch
+    if total_steps <= 0:
+        raise ValueError(
+            f"Cannot build cosine scheduler with non-positive total_steps={total_steps} "
+            f"(epochs={cfg.training.epochs}, steps_per_epoch={steps_per_epoch})."
+        )
+
+    warmup_steps = cfg.scheduler.warmup_epochs * steps_per_epoch
+    if warmup_steps <= 0:
+        return CosineAnnealingLR(
+            optimizer, T_max=total_steps, eta_min=cfg.scheduler.eta_min
+        )
+    if warmup_steps >= total_steps:
+        logger.warning(
+            "warmup_steps (%s) >= total_steps (%s); using linear warmup only.",
+            warmup_steps,
+            total_steps,
+        )
+        return LinearLR(
             optimizer,
             start_factor=cfg.scheduler.start_factor,
             end_factor=1.0,
-            total_iters=warmup_steps,
+            total_iters=total_steps,
         )
-        main_scheduler = CosineAnnealingLR(
-            optimizer, T_max=total_steps - warmup_steps, eta_min=cfg.scheduler.eta_min
-        )
-        scheduler = SequentialLR(
-            optimizer=optimizer,
-            schedulers=[warmup_scheduler, main_scheduler],
-            milestones=[warmup_steps],
-        )
-    elif cfg.scheduler.type == "none":
-        logger.info("No scheduler is used.")
-        scheduler = None
-    else:
-        raise ValueError(f"Unknown scheduler type: {cfg.scheduler.type}")
-    return scheduler
+
+    warmup_scheduler = LinearLR(
+        optimizer,
+        start_factor=cfg.scheduler.start_factor,
+        end_factor=1.0,
+        total_iters=warmup_steps,
+    )
+    main_scheduler = CosineAnnealingLR(
+        optimizer, T_max=total_steps - warmup_steps, eta_min=cfg.scheduler.eta_min
+    )
+    return SequentialLR(
+        optimizer=optimizer,
+        schedulers=[warmup_scheduler, main_scheduler],
+        milestones=[warmup_steps],
+    )
 
 
 def load_checkpoint(

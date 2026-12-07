@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import logging
+import os
+from typing import Iterable, Optional
 
 try:
     import wandb
@@ -46,13 +48,43 @@ class DefaultLogger:
 
 
 class WandbLogger:
-    def __init__(self, project: str, config: dict, run_name: str):
+    def __init__(
+        self,
+        project: Optional[str],
+        config: dict,
+        run_name: str,
+        entity: Optional[str] = None,
+        group: Optional[str] = None,
+        tags: Optional[Iterable[str]] = None,
+        notes: Optional[str] = None,
+        mode: Optional[str] = None,
+    ):
         if wandb is None:
             raise ImportError(
                 "Weights & Biases is not installed. Install `wandb` or set logger=default."
             )
 
-        self.run = wandb.init(project=project, config=config, name=run_name)
+        resolved_project = project or os.environ.get("WANDB_PROJECT") or "FILTR"
+        resolved_entity = entity or os.environ.get("WANDB_ENTITY")
+        resolved_mode = mode or os.environ.get("WANDB_MODE")
+
+        init_kwargs = {
+            "project": resolved_project,
+            "config": config,
+            "name": run_name,
+        }
+        if resolved_entity:
+            init_kwargs["entity"] = resolved_entity
+        if group:
+            init_kwargs["group"] = group
+        if tags:
+            init_kwargs["tags"] = list(tags)
+        if notes:
+            init_kwargs["notes"] = notes
+        if resolved_mode:
+            init_kwargs["mode"] = resolved_mode
+
+        self.run = wandb.init(**init_kwargs)
         self.summary = self.run.summary
 
     def log(self, payload: dict, step: int | None = None, commit: bool = True):

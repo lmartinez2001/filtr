@@ -1,2 +1,7 @@
 name: wandb
-project: FILTR-test
+project: FILTR
+entity: null
+group: null
+tags: []
+notes: null
+mode: null
