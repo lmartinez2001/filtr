@@ -1,0 +1,9 @@
+_target_: models.baselines.RepSurf
+num_point: 1024
+group_size: 8
+umb_pool: sum
+return_center: true
+return_dist: true
+return_polar: true
+cuda_ops: false
+full: false

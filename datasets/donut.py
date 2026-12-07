@@ -1,17 +1,21 @@
-import torch
-import numpy as np
 import logging
+from typing import Any, Dict, Optional
 
-from typing import Any, Dict, Tuple
+import numpy as np
+import torch
 
-from datasets.base import BasePointCloudDataset, BaseTokenDataset
-from datasets.utils import pc_norm
+from datasets.base import (
+    BasePointCloudDataset,
+    BaseTokenDataset,
+    DEFAULT_BACKBONES_WITHOUT_CLS,
+    DEFAULT_SUPPORTED_BACKBONES,
+)
 
 logger = logging.getLogger(__name__)
 
 
 class Donut(BaseTokenDataset):
-    backbones_without_cls_token = {"pmae", "pgpt", "pcpmae", "p2vec"}
+    backbones_without_cls_token = set(DEFAULT_BACKBONES_WITHOUT_CLS)
 
     def __init__(
         self,
@@ -21,7 +25,7 @@ class Donut(BaseTokenDataset):
         token_key: str,
         pos_embed_key: str,
         diagram_key: str,
-        quantile_alpha: float,
+        quantile_alpha: Optional[float],
         block_features_key: str,
         use_intermediate_blocks: bool,
         backbone: str,
@@ -38,25 +42,22 @@ class Donut(BaseTokenDataset):
             block_features_key=block_features_key,
             use_intermediate_blocks=use_intermediate_blocks,
             backbone=backbone,
-            supported_backbones={"pmae", "pbert", "pgpt", "pcpmae", "p2vec"},
+            supported_backbones=DEFAULT_SUPPORTED_BACKBONES,
             n_blocks=n_blocks,
         )
 
         logger.info("(%s) Using %s backbone", split, self.backbone)
-    
+
     def get_record(self, idx: int) -> Dict[str, Any]:
         return self.records[idx]
 
-
-    def __getitem__(self, idx: int):
+    def __getitem__(self, idx: int) -> Dict[str, torch.Tensor]:
         rec = self.records[idx]
         sample_id = rec.get("id", str(idx))
 
-        # Load tokens
         tokens_path = self.root / rec["tokens_path"]
         features = np.load(tokens_path)
 
-        # Use intermediate block features
         if self.use_intermediate_blocks:
             tokens = self._intermediate_blocks_collate(features)
         else:
@@ -64,12 +65,11 @@ class Donut(BaseTokenDataset):
         pos_embeddings = torch.from_numpy(features[self.pos_embed_key]).float()
         pairs = self._load_pairs(rec, sample_id)
 
-        data: Dict[str, torch.Tensor] = {
+        return {
             "tokens": tokens,
             "pos_embeddings": pos_embeddings,
             "pairs": pairs,
         }
-        return data
 
 
 class DonutEnd2End(BasePointCloudDataset):
@@ -79,7 +79,9 @@ class DonutEnd2End(BasePointCloudDataset):
         split: str,
         index_filename: str,
         diagram_key: str,
-        quantile_alpha: float,
+        quantile_alpha: Optional[float],
+        num_points: Optional[int] = None,
+        sample_seed: int = 0,
     ) -> None:
         super().__init__(
             root=root,
@@ -87,22 +89,18 @@ class DonutEnd2End(BasePointCloudDataset):
             index_filename=index_filename,
             diagram_key=diagram_key,
             quantile_alpha=quantile_alpha,
+            num_points=num_points,
+            sample_seed=sample_seed,
         )
 
-    def __getitem__(self, idx: int):
+    def __getitem__(self, idx: int) -> Dict[str, torch.Tensor]:
         rec = self.records[idx]
         sample_id = rec.get("id", str(idx))
 
-        # Load tokens
-        pcd_path = self.root / rec["pcd_path"]
-        pcd = np.load(pcd_path)
-        pcd = torch.from_numpy(pcd).float()
-        pcd = pc_norm(pcd)
+        pcd = self._load_point_cloud(rec, sample_id)
         pairs = self._load_pairs(rec, sample_id)
 
-        data: Dict[str, torch.Tensor] = {
+        return {
             "pcd": pcd,
             "pairs": pairs,
         }
-
-        return data

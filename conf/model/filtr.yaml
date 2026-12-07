@@ -2,7 +2,7 @@ is_end2end: false
 
 network:
   _target_: models.filtr.FILTR
-  num_queries: 500
+  num_queries: 250
   in_feature_dim: 384
   aux_loss: false
   use_layer_norm_adapter: true

@@ -7,14 +7,14 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from models.encoders.repsurf.modules.pointnet2_utils import (
+from models.baselines.repsurf.modules.pointnet2_utils import (
     farthest_point_sample,
     index_points,
     query_knn_point,
     query_ball_point,
 )
-from models.encoders.repsurf.modules.polar_utils import xyz2sphere
-from models.encoders.repsurf.modules.recons_utils import (
+from models.baselines.repsurf.modules.polar_utils import xyz2sphere
+from models.baselines.repsurf.modules.recons_utils import (
     cal_const,
     cal_normal,
     cal_center,

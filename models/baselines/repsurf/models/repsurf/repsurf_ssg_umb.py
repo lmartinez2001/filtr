@@ -3,17 +3,41 @@ Author: Haoxi Ran
 Date: 05/10/2022
 """
 
+from types import SimpleNamespace
 import torch.nn as nn
 import torch.nn.functional as F
-from models.encoders.repsurf.modules.repsurface_utils import (
+from models.baselines.repsurf.modules.repsurface_utils import (
     SurfaceAbstractionCD,
     UmbrellaSurfaceConstructor,
 )
 
 
 class RepSurf(nn.Module):
-    def __init__(self, args):
+    def __init__(
+        self,
+        args=None,
+        *,
+        num_point: int = 1024,
+        group_size: int = 8,
+        umb_pool: str = "sum",
+        return_center: bool = True,
+        return_dist: bool = True,
+        return_polar: bool = True,
+        cuda_ops: bool = False,
+        full: bool = False,
+    ):
         super(RepSurf, self).__init__()
+        if args is None:
+            args = SimpleNamespace(
+                num_point=num_point,
+                group_size=group_size,
+                umb_pool=umb_pool,
+                return_center=return_center,
+                return_dist=return_dist,
+                return_polar=return_polar,
+                cuda_ops=cuda_ops,
+                full=full,
+            )
         center_channel = (
             0 if not args.return_center else (6 if args.return_polar else 3)
         )
@@ -94,8 +118,9 @@ class RepSurf(nn.Module):
         if self.full:
             center, normal, feature = self.sa3(center, normal, feature)
             feature = feature.view(B, 1, 1024)
-            feature = self.proj(feature) # (B, 1, 256) to match decoder size
-            return feature
+            feature = self.proj(feature)  # (B, 1, 256) to match decoder size
+            center = center.transpose(1, 2)  # (B, 1, 3)
+            return feature, center
         else:
             feature = feature.transpose(1, 2)  # (B, N, C)
             center = center.transpose(1, 2)  # (B, N, 3)

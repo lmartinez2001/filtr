@@ -31,14 +31,14 @@ criterion:
   matcher:
     _target_: models.pd_matcher.HungarianMatcherPersistence
     cost_coord: 1.0
-    cost_no_exist: 1.0
+    cost_no_exist: 0.1
     use_exist_in_assignment: true
     use_cpu: true
   
   weight_dict:
     recon: 1.0
-    existence: 1.0
-    diag: 1.0
+    existence: 0.1
+    diag: 0.1
 
   losses:
     - "existence"

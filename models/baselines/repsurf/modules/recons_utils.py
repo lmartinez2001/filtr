@@ -5,7 +5,7 @@ Date: 05/10/2022
 
 import torch
 from torch import nn
-from models.encoders.repsurf.modules.pointnet2_utils import query_knn_point, index_points
+from models.baselines.repsurf.modules.pointnet2_utils import query_knn_point, index_points
 
 
 def _recons_factory(type):
@@ -17,10 +17,12 @@ def _recons_factory(type):
 
 def knn_recons(k, center, context, cuda=False):
     idx = query_knn_point(k, context, center, cuda=cuda)
-    torch.cuda.empty_cache()
+    if cuda and torch.cuda.is_available():
+        torch.cuda.empty_cache()
 
     group_xyz = index_points(context, idx, cuda=cuda, is_group=True)  # [B, N, K, C]
-    torch.cuda.empty_cache()
+    if cuda and torch.cuda.is_available():
+        torch.cuda.empty_cache()
     return group_xyz
 
 

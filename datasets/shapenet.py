@@ -1,14 +1,19 @@
 from __future__ import annotations
-from typing import Dict, Tuple
 
-import torch
+from typing import Dict, Optional
+
 import numpy as np
+import torch
 
-from datasets.base import BaseTokenDataset
+from datasets.base import (
+    BaseTokenDataset,
+    DEFAULT_BACKBONES_WITHOUT_CLS,
+    DEFAULT_SUPPORTED_BACKBONES,
+)
 
 
 class ShapenetFilt(BaseTokenDataset):
-    backbones_without_cls_token = {"pmae", "pgpt"}
+    backbones_without_cls_token = set(DEFAULT_BACKBONES_WITHOUT_CLS)
 
     def __init__(
         self,
@@ -18,10 +23,11 @@ class ShapenetFilt(BaseTokenDataset):
         token_key: str,
         pos_embed_key: str,
         diagram_key: str,
-        quantile_alpha: float,
+        quantile_alpha: Optional[float],
         block_features_key: str,
         use_intermediate_blocks: bool,
-        backbone: str
+        backbone: str,
+        n_blocks: int = 12,
     ) -> None:
         super().__init__(
             root=root,
@@ -34,18 +40,17 @@ class ShapenetFilt(BaseTokenDataset):
             block_features_key=block_features_key,
             use_intermediate_blocks=use_intermediate_blocks,
             backbone=backbone,
-            supported_backbones={"pmae", "pbert", "pgpt"},
+            supported_backbones=DEFAULT_SUPPORTED_BACKBONES,
+            n_blocks=n_blocks,
         )
 
-    def __getitem__(self, idx: int) -> Tuple[torch.Tensor, Dict[str, torch.Tensor]]:
+    def __getitem__(self, idx: int) -> Dict[str, torch.Tensor]:
         rec = self.records[idx]
         sample_id = rec.get("id", str(idx))
 
-        # Load tokens
         tokens_path = self.root / rec["tokens_path"]
         features = np.load(tokens_path)
 
-        # Use intermediate block features
         if self.use_intermediate_blocks:
             tokens = self._intermediate_blocks_collate(features)
         else:
@@ -53,10 +58,8 @@ class ShapenetFilt(BaseTokenDataset):
         pos_embeddings = torch.from_numpy(features[self.pos_embed_key]).float()
         pairs = self._load_pairs(rec, sample_id)
 
-        data: Dict[str, torch.Tensor] = {
+        return {
             "tokens": tokens,
             "pos_embeddings": pos_embeddings,
             "pairs": pairs,
         }
-
-        return data

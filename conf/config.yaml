@@ -10,7 +10,6 @@ defaults:
 
 exp_name: ???
 output_dir: experiments
-end2end: false
 
 device: "cuda"
 seed: 42

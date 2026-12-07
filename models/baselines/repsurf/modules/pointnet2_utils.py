@@ -6,7 +6,7 @@ Date: 05/10/2022
 import torch
 
 try:
-    from models.encoders.repsurf.modules.pointops.functions.pointops import (
+    from models.baselines.repsurf.modules.pointops.functions.pointops import (
         furthestsampling,
         gathering,
         ballquery,
@@ -15,8 +15,14 @@ try:
         interpolation,
         nearestneighbor,
     )
-except:
-    raise Exception("Failed to load pointops")
+except Exception:
+    furthestsampling = None
+    gathering = None
+    ballquery = None
+    knnquery = None
+    grouping = None
+    interpolation = None
+    nearestneighbor = None
 
 
 def square_distance(src, dst):
