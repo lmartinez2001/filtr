@@ -159,7 +159,7 @@ class PointGPTBackbone(_BaseBackboneExtractor):
 def _extract_raw_state_dict(ckpt_path: Path, device: torch.device) -> Dict[str, Tensor]:
     if not ckpt_path.exists():
         raise FileNotFoundError(f"Checkpoint not found: {ckpt_path}")
-    ckpt = torch.load(ckpt_path, map_location=device)
+    ckpt = torch.load(ckpt_path, map_location=device, weights_only=False)
     if isinstance(ckpt, dict):
         for key in ("base_model", "state_dict", "model"):
             if key in ckpt and isinstance(ckpt[key], dict):

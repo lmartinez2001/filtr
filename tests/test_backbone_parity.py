@@ -222,3 +222,12 @@ def test_load_backbone_extractor_rejects_incomplete_checkpoint(tmp_path):
     torch.save({"base_model": {"module.MAE_encoder.norm.weight": torch.ones(384)}}, bad_ckpt)
     with pytest.raises(RuntimeError, match="missing"):
         load_backbone_extractor("pmae", bad_ckpt, num_groups=8, group_size=6, device="cpu")
+
+
+def test_load_backbone_extractor_handles_legacy_numpy_metadata(tmp_path):
+    model = build_backbone_model("pmae", num_groups=8, group_size=6)
+    state = {f"module.MAE_encoder.{k}": v for k, v in model.state_dict().items()}
+    ckpt = tmp_path / "legacy_numpy_meta.pth"
+    torch.save({"base_model": state, "best_metrics": np.float64(0.95)}, ckpt)
+    loaded = load_backbone_extractor("pmae", ckpt, num_groups=8, group_size=6, device="cpu")
+    assert loaded.num_groups == 8
