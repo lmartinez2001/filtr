@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import argparse
 import json
 import logging
@@ -80,6 +82,15 @@ def parse_args() -> argparse.Namespace:
         help="Optional suffix to append to each output JSON filename before .json.",
     )
     parser.add_argument(
+        "--relative_to",
+        type=Path,
+        default=None,
+        help=(
+            "Optional base directory used to store portable relative paths in the "
+            "generated manifests (e.g. --relative_to data/donut)."
+        ),
+    )
+    parser.add_argument(
         "--overwrite",
         action="store_true",
         help="Overwrite existing JSON files in the output directory.",
@@ -108,6 +119,15 @@ def read_split_file(split_path: Path) -> List[str]:
     return sample_ids
 
 
+def format_manifest_path(path: Path, relative_to: Path | None) -> str:
+    if relative_to is not None:
+        try:
+            return path.relative_to(relative_to).as_posix()
+        except ValueError:
+            pass
+    return str(path)
+
+
 def build_record(
     sample_id: str,
     pcd_dir: Path,
@@ -116,6 +136,7 @@ def build_record(
     pcd_suffix: str,
     diagram_suffix: str,
     tokens_suffix: str,
+    relative_to: Path | None = None,
 ) -> Dict[str, str]:
     pcd_path = pcd_dir / f"{sample_id}{pcd_suffix}"
     diagram_path = diagram_dir / f"{sample_id}{diagram_suffix}"
@@ -131,8 +152,8 @@ def build_record(
 
     record = {
         "id": sample_id,
-        "pcd_path": str(pcd_path),
-        "diagram_path": str(diagram_path),
+        "pcd_path": format_manifest_path(pcd_path, relative_to),
+        "diagram_path": format_manifest_path(diagram_path, relative_to),
     }
 
     if tokens_dir is not None:
@@ -141,7 +162,7 @@ def build_record(
             raise FileNotFoundError(
                 f"Token feature file not found for '{sample_id}': {tokens_path}"
             )
-        record["tokens_path"] = str(tokens_path)
+        record["tokens_path"] = format_manifest_path(tokens_path, relative_to)
 
     return record
 
@@ -169,6 +190,7 @@ def main() -> int:
     tokens_dir = args.tokens_dir.expanduser().resolve() if args.tokens_dir else None
     split_dir = args.split_dir.expanduser().resolve()
     output_dir = args.output_dir.expanduser().resolve()
+    relative_to = args.relative_to.expanduser().resolve() if args.relative_to else None
     pcd_suffix = ensure_suffix(args.pcd_suffix)
     diagram_suffix = ensure_suffix(args.diagram_suffix)
     tokens_suffix = ensure_suffix(args.tokens_suffix)
@@ -201,6 +223,7 @@ def main() -> int:
                 pcd_suffix=pcd_suffix,
                 diagram_suffix=diagram_suffix,
                 tokens_suffix=tokens_suffix,
+                relative_to=relative_to,
             )
             for sample_id in sample_ids
         ]
