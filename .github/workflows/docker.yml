@@ -83,6 +83,6 @@ jobs:
             set -euo pipefail
             python3 --version
             nvcc --version
-            python3 -c "import torch, hydra, gudhi, fvcore, models.filtr, datasets.donut, util.metrics; print(\"PyTorch\", torch.__version__, \"imports OK\")"
+            python3 -c "import torch, hydra, gudhi, fvcore, backbones, topology, datasets, models, training; print(\"PyTorch\", torch.__version__, \"imports OK\")"
             python3 -m pytest -q tests
           '

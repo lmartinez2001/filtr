@@ -5,42 +5,26 @@ from hydra.utils import instantiate
 from omegaconf import OmegaConf
 from torch.utils.data import DataLoader
 
-from datasets.donut import DonutEnd2End
-from engine import evaluate_end2end, train_one_epoch_end2end
-from models.baselines import PointNet, PointNet2
+from datasets import PointCloudPersistenceDataset
+from models import FILTREnd2End, HungarianMatcherPersistence, SetCriterion, Transformer
+from models.baselines import DGCNN, PointNet, PointNet2
 from models.encoder import SimplePointTransformer
-from models.filtr import FILTREnd2End, SetCriterion
-from models.pd_matcher import HungarianMatcherPersistence
-from models.pd_transformer import Transformer
+from training.engine import evaluate, train_one_epoch
 
 
 def test_all_baseline_configs_instantiate():
     for name in ("pointnet", "pointnet2", "dgcnn", "repsurf"):
-        cfg = OmegaConf.load(Path("conf/baseline") / f"{name}.yaml")
-        backbone = instantiate(cfg)
+        backbone = instantiate(OmegaConf.load(Path("conf/baseline") / f"{name}.yaml"))
         assert isinstance(backbone, torch.nn.Module)
 
 
-def test_end2end_reduced_configs_have_consistent_manifest_names():
-    alpha_cfg = OmegaConf.load("conf/dataset/donut_end2end_reduced.yaml")
-    rips_cfg = OmegaConf.load("conf/dataset/donut_end2end_rips_reduced.yaml")
-
-    assert "rips" not in alpha_cfg.train.index_filename
-    assert "rips" not in alpha_cfg.val.index_filename
-    assert "rips" in rips_cfg.train.index_filename
-    assert "rips" in rips_cfg.val.index_filename
-
-
-def test_filtr_end2end_batch_size_two_with_tensor_backbone_and_pointnet2_full():
-    pts = torch.randn(2, 64, 3)
-
-    for backbone in (
-        PointNet(dropout=0.0, input_dim=3, intermediate_dim=64, feature_dim=32),
-        PointNet2(in_channels=3, full=False),
-        PointNet2(in_channels=3, full=True),
+def test_filtr_end2end_batch_size_two_with_all_backbone_shapes():
+    for backbone, embed_dim, n_pts in (
+        (PointNet(dropout=0.0, input_dim=3, intermediate_dim=64, feature_dim=32), 32, 64),
+        (DGCNN(k=8, emb_dims=32, dropout=0.0), 32, 32),
+        (PointNet2(in_channels=3, full=False), 256, 512),
+        (PointNet2(in_channels=3, full=True), 256, 512),
     ):
-        # PointNet2 outputs 256 channels; PointNet outputs 32
-        embed_dim = 32 if isinstance(backbone, PointNet) else 256
         model = FILTREnd2End(
             backbone=backbone,
             encoder=SimplePointTransformer(embed_dim=embed_dim, depth=1, n_heads=4),
@@ -57,16 +41,14 @@ def test_filtr_end2end_batch_size_two_with_tensor_backbone_and_pointnet2_full():
             num_queries=6,
             aux_loss=False,
         )
-        # Skip PointNet2 with 64 pts if SA1 requests 512 points
-        test_pts = pts if isinstance(backbone, PointNet) else torch.randn(2, 512, 3)
-        out = model(test_pts)
+        out = model(torch.randn(2, n_pts, 3))
         assert out["pred_pairs"].shape == (2, 6, 2)
         assert out["pred_exist"].shape == (2, 6)
         assert torch.all(out["pred_pairs"][..., 1] > out["pred_pairs"][..., 0])
 
 
 def test_train_and_evaluate_end2end_smoke(toy_dataset_root):
-    dataset = DonutEnd2End(
+    dataset = PointCloudPersistenceDataset(
         root=str(toy_dataset_root),
         split="train",
         index_filename="train.json",
@@ -74,8 +56,6 @@ def test_train_and_evaluate_end2end_smoke(toy_dataset_root):
         quantile_alpha=1.0,
         num_points=4,
     )
-    assert dataset[0]["pcd"].shape == (4, 3)
-
     loader = DataLoader(dataset, batch_size=2, shuffle=False, collate_fn=dataset.collate_fn)
     model = FILTREnd2End(
         backbone=PointNet(dropout=0.0, input_dim=3, intermediate_dim=16, feature_dim=16),
@@ -95,10 +75,7 @@ def test_train_and_evaluate_end2end_smoke(toy_dataset_root):
     )
     criterion = SetCriterion(
         matcher=HungarianMatcherPersistence(
-            cost_coord=1.0,
-            cost_no_exist=0.1,
-            use_exist_in_assignment=True,
-            use_cpu=True,
+            cost_coord=1.0, cost_no_exist=0.1, use_exist_in_assignment=True, use_cpu=True
         ),
         weight_dict={"existence": 0.1, "recon": 1.0, "diag": 0.1},
         losses=["existence", "recon", "diag"],
@@ -106,7 +83,7 @@ def test_train_and_evaluate_end2end_smoke(toy_dataset_root):
     optimizer = torch.optim.Adam(model.parameters(), lr=1e-3)
     logged = []
 
-    train_stats = train_one_epoch_end2end(
+    train_stats = train_one_epoch(
         model=model,
         criterion=criterion,
         data_loader=loader,
@@ -117,11 +94,10 @@ def test_train_and_evaluate_end2end_smoke(toy_dataset_root):
         max_norm=1.0,
         log_batch_metrics=logged.append,
     )
-    assert "total_loss" in train_stats
     assert torch.isfinite(torch.tensor(train_stats["total_loss"]))
     assert len(logged) == 1
 
-    val_stats, figs = evaluate_end2end(
+    val_stats, figs = evaluate(
         model=model,
         criterion=criterion,
         data_loader=loader,

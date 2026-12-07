@@ -55,13 +55,14 @@ jobs:
           python -m compileall \
             train.py \
             eval.py \
-            engine.py \
             stats.py \
+            backbones \
             datasets \
             models \
             preprocess \
             tests \
-            util
+            topology \
+            training
 
       - name: Run tests
         run: python -m pytest -q tests

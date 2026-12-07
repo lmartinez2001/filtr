@@ -19,11 +19,24 @@
 
 ## Overview
 
-FILTR predicts persistence diagrams from pretrained point-cloud encoder features in a feed-forward pass. This repository contains model code, end-to-end baselines, training and evaluation utilities ($W_2$, $d_B$, PIE), CUDA extensions, DONUT dataset helpers, checkpoint download helpers, and preprocessing scripts for feature and diagram generation.
+FILTR predicts persistence diagrams from pretrained point-cloud encoder features in a feed-forward pass.
 
 <p align="center">
   <img src="static/model.png" alt="FILTR model overview">
 </p>
+
+### Repository Layout
+
+```text
+topology/     # Pure NumPy/SciPy/Gudhi point-cloud, diagram, and metric primitives
+backbones/    # Single registry of pretrained backbones and checkpoint metadata
+datasets/     # TokenPersistenceDataset and PointCloudPersistenceDataset loaders
+models/       # FILTR, FILTREnd2End, SetCriterion, Hungarian matcher, and baselines
+training/     # Unified train/eval engine, checkpointing, tracking, scheduler, profiler
+preprocess/   # CLI scripts for DONUT download, diagrams, splits, and feature extraction
+train.py      # Hydra training entrypoint
+eval.py       # Checkpoint evaluation CLI (W2, dB, PIE)
+```
 
 ## Recommended Setup: Dev Container
 
@@ -119,7 +132,7 @@ Verify a released image on any host (no GPU required):
 docker run --rm ghcr.io/lmartinez2001/filtr:latest bash -lc '
   python3 --version &&
   nvcc --version &&
-  python3 -c "import torch, hydra, gudhi, fvcore, models.filtr, datasets.donut, util.metrics; print(\"PyTorch\", torch.__version__, \"OK\")" &&
+  python3 -c "import torch, hydra, gudhi, fvcore, backbones, topology, datasets, models, training; print(\"PyTorch\", torch.__version__, \"OK\")" &&
   python3 -m pytest -q tests
 '
 ```

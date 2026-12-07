@@ -49,7 +49,7 @@ dev = [
 ]
 
 [tool.setuptools.packages.find]
-include = ["datasets*", "models*", "preprocess*", "util*"]
+include = ["backbones*", "datasets*", "models*", "preprocess*", "topology*", "training*"]
 exclude = ["tests*", "extensions*", "third_party*"]
 
 [tool.pytest.ini_options]
