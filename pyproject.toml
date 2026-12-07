@@ -4,40 +4,33 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "filtr"
-version = "1.0.2"
+version = "2.0.0"
 description = "FILTR: Extracting Topological Features from Pretrained 3D Models (CVPR 2026)"
 readme = "README.md"
 license = { file = "LICENSE" }
-requires-python = ">=3.8"
+requires-python = ">=3.9"
 authors = [
     { name = "Louis Martinez" },
     { name = "Maks Ovsjanikov" },
 ]
 dependencies = [
-    "easydict",
     "fvcore",
     "gudhi",
     "hydra-core",
     "matplotlib",
     "numpy",
-    "packaging",
     "pyyaml",
     "scipy",
-    "timm",
+    "torch",
     "tqdm",
 ]
 
 [project.optional-dependencies]
 preprocess = [
     "gdown",
-    "h5py",
     "huggingface_hub",
-    "open3d",
-    "opencv-python",
-    "transforms3d",
 ]
 logging = [
-    "tensorboardX",
     "wandb",
 ]
 test = [
@@ -50,7 +43,7 @@ dev = [
 
 [tool.setuptools.packages.find]
 include = ["backbones*", "datasets*", "models*", "preprocess*", "topology*", "training*"]
-exclude = ["tests*", "extensions*", "third_party*"]
+exclude = ["tests*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
