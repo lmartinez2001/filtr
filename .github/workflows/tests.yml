@@ -40,18 +40,23 @@ jobs:
             pyyaml \
             tqdm \
             easydict \
+            fvcore \
+            gudhi \
             tensorboardX \
             timm==0.4.5 \
             transforms3d \
             termcolor \
             huggingface_hub \
-            gdown
+            gdown \
+            wandb
 
       - name: Compile Python sources
         run: |
           python -m compileall \
             train.py \
+            eval.py \
             engine.py \
+            stats.py \
             datasets \
             models \
             preprocess \

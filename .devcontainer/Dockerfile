@@ -13,6 +13,7 @@ ARG TORCH_CUDA_ARCH_LIST="6.0;6.1;7.0;7.5;8.0;8.6"
 ENV CUDA_HOME=/usr/local/cuda \
     FORCE_CUDA=1 \
     TORCH_CUDA_ARCH_LIST=${TORCH_CUDA_ARCH_LIST} \
+    PYTHONPATH=/workspaces/filtr \
     PATH="/usr/local/cuda/bin:/home/${USERNAME}/.local/bin:${PATH}" \
     LD_LIBRARY_PATH="/usr/local/cuda/lib64:${LD_LIBRARY_PATH}"
 
@@ -60,6 +61,8 @@ COPY --chown=${USERNAME}:${USERNAME} requirements.txt ./requirements.txt
 RUN python3 -m pip install --no-cache-dir --user -r requirements.txt
 
 COPY --chown=${USERNAME}:${USERNAME} . .
+
+RUN python3 -m pip install --no-cache-dir --user --no-deps -e .
 
 RUN mkdir -p data ckpts experiments
 

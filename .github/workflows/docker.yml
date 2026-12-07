@@ -16,6 +16,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+    outputs:
+      primary_tag: ${{ steps.smoke_tag.outputs.tag }}
 
     steps:
       - name: Check out repository
@@ -52,3 +54,35 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Select tag for smoke test
+        id: smoke_tag
+        run: |
+          FIRST_TAG="$(echo "${{ steps.meta.outputs.tags }}" | head -n 1)"
+          echo "tag=${FIRST_TAG}" >> "$GITHUB_OUTPUT"
+
+  smoke-test:
+    name: Verify released Docker image (CPU)
+    needs: build
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      packages: read
+
+    steps:
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Run container smoke test
+        run: |
+          docker run --rm "${{ needs.build.outputs.primary_tag }}" bash -lc '
+            set -euo pipefail
+            python3 --version
+            nvcc --version
+            python3 -c "import torch, hydra, gudhi, fvcore, models.filtr, datasets.donut, util.metrics; print(\"PyTorch\", torch.__version__, \"imports OK\")"
+            python3 -m pytest -q tests
+          '
