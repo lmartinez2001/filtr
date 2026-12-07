@@ -11,12 +11,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from backbones.encoders import (
-    build_backbone_model,
-    load_backbone_extractor,
-    sinusoidal_pos_embed_gpt,
-    sinusoidal_pos_embed_pcp,
-)
+from backbones.blocks import sinusoidal_pos_embed_gpt, sinusoidal_pos_embed_pcp
+from backbones.encoders import build_backbone_model, load_backbone_extractor
 from backbones.patching import (
     farthest_point_sample,
     group_point_cloud,

@@ -1,195 +1,32 @@
-"""Pure-PyTorch pretrained 3D point-cloud backbone feature extractors.
-
-Reimplements the exact inference graphs and checkpoint parameter names of
-Point-BERT, Point-MAE, PCP-MAE, PointGPT, and point2vec without CUDA extensions,
-timm, pytorch3d, or third-party submodules.
-"""
+"""Pure-PyTorch pretrained 3D backbone extractors and strict checkpoint loader."""
 
 from __future__ import annotations
 
 import logging
-import math
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Optional
 
 import numpy as np
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
 from torch import Tensor
 
+from .blocks import (
+    GPTStack,
+    MiniPointNet,
+    ViTStack,
+    mlp_pos_embed,
+    sinusoidal_pos_embed_gpt,
+    sinusoidal_pos_embed_pcp,
+)
 from .patching import group_point_cloud
 from .registry import get_backbone_spec
 
 LOGGER = logging.getLogger(__name__)
 
 
-class MiniPointNet(nn.Module):
-    """Shared 2-stage mini-PointNet embedding local ``[B, G, M, 3]`` patches to ``[B, G, C]``."""
-
-    def __init__(self, encoder_channel: int, conv_bias: bool = True):
-        super().__init__()
-        self.encoder_channel = encoder_channel
-        self.first_conv = nn.Sequential(
-            nn.Conv1d(3, 128, 1, bias=conv_bias),
-            nn.BatchNorm1d(128),
-            nn.ReLU(inplace=True),
-            nn.Conv1d(128, 256, 1),
-        )
-        self.second_conv = nn.Sequential(
-            nn.Conv1d(512, 512, 1, bias=conv_bias),
-            nn.BatchNorm1d(512),
-            nn.ReLU(inplace=True),
-            nn.Conv1d(512, encoder_channel, 1),
-        )
-
-    def forward(self, point_groups: Tensor) -> Tensor:
-        bs, n_groups, group_size, _ = point_groups.shape
-        x = point_groups.reshape(bs * n_groups, group_size, 3).transpose(2, 1)
-        feat = self.first_conv(x)
-        feat_global = feat.max(dim=2, keepdim=True).values
-        feat = torch.cat([feat_global.expand(-1, -1, group_size), feat], dim=1)
-        out = self.second_conv(feat).max(dim=2).values
-        return out.reshape(bs, n_groups, self.encoder_channel)
-
-
-class _ViTMlp(nn.Module):
-    def __init__(self, dim: int, hidden_dim: int):
-        super().__init__()
-        self.fc1 = nn.Linear(dim, hidden_dim)
-        self.act = nn.GELU()
-        self.fc2 = nn.Linear(hidden_dim, dim)
-
-    def forward(self, x: Tensor) -> Tensor:
-        return self.fc2(self.act(self.fc1(x)))
-
-
-class _ViTAttention(nn.Module):
-    def __init__(self, dim: int, num_heads: int, qkv_bias: bool = False):
-        super().__init__()
-        self.num_heads = num_heads
-        self.scale = (dim // num_heads) ** -0.5
-        self.qkv = nn.Linear(dim, dim * 3, bias=qkv_bias)
-        self.proj = nn.Linear(dim, dim)
-
-    def forward(self, x: Tensor) -> Tensor:
-        bs, seq_len, dim = x.shape
-        qkv = self.qkv(x).reshape(bs, seq_len, 3, self.num_heads, dim // self.num_heads).permute(2, 0, 3, 1, 4)
-        q, k, v = qkv[0], qkv[1], qkv[2]
-        attn = ((q @ k.transpose(-2, -1)) * self.scale).softmax(dim=-1)
-        return self.proj((attn @ v).transpose(1, 2).reshape(bs, seq_len, dim))
-
-
-class ViTBlock(nn.Module):
-    """Pre-norm ViT block matching Point-BERT, Point-MAE, PCP-MAE, and point2vec keys."""
-
-    def __init__(self, dim: int, num_heads: int, mlp_ratio: float = 4.0, qkv_bias: bool = False):
-        super().__init__()
-        self.norm1 = nn.LayerNorm(dim)
-        self.attn = _ViTAttention(dim, num_heads=num_heads, qkv_bias=qkv_bias)
-        self.norm2 = nn.LayerNorm(dim)
-        self.mlp = _ViTMlp(dim, int(dim * mlp_ratio))
-
-    def forward(self, x: Tensor) -> Tensor:
-        x = x + self.attn(self.norm1(x))
-        return x + self.mlp(self.norm2(x))
-
-
-class ViTStack(nn.Module):
-    """Stack of ViT blocks adding positional embeddings before every layer."""
-
-    def __init__(self, embed_dim: int, depth: int, num_heads: int, qkv_bias: bool = False):
-        super().__init__()
-        self.blocks = nn.ModuleList(
-            [ViTBlock(embed_dim, num_heads=num_heads, qkv_bias=qkv_bias) for _ in range(depth)]
-        )
-
-    def forward_with_layers(self, x: Tensor, pos: Tensor) -> Tuple[Tensor, List[Tensor]]:
-        layers: List[Tensor] = []
-        for block in self.blocks:
-            x = block(x + pos)
-            layers.append(x)
-        return x, layers
-
-
-class _GPTBlock(nn.Module):
-    """Causal pre-norm Transformer block matching PointGPT ``GPT.py::Block`` keys."""
-
-    def __init__(self, embed_dim: int, num_heads: int):
-        super().__init__()
-        self.ln_1 = nn.LayerNorm(embed_dim)
-        self.ln_2 = nn.LayerNorm(embed_dim)
-        self.attn = nn.MultiheadAttention(embed_dim, num_heads)
-        self.mlp = nn.Sequential(
-            nn.Linear(embed_dim, embed_dim * 4),
-            nn.GELU(),
-            nn.Linear(embed_dim * 4, embed_dim),
-        )
-
-    def forward(self, x: Tensor, attn_mask: Tensor) -> Tensor:
-        x_norm = self.ln_1(x)
-        a, _ = self.attn(x_norm, x_norm, x_norm, attn_mask=attn_mask, need_weights=False)
-        x = x + a
-        return x + self.mlp(self.ln_2(x))
-
-
-class GPTStack(nn.Module):
-    """Causal GPT extractor stack matching PointGPT ``GPT_extractor`` keys."""
-
-    def __init__(self, embed_dim: int, num_heads: int, num_layers: int):
-        super().__init__()
-        self.sos = nn.Parameter(torch.zeros(embed_dim))
-        self.layers = nn.ModuleList([_GPTBlock(embed_dim, num_heads) for _ in range(num_layers)])
-        self.ln_f = nn.LayerNorm(embed_dim)
-
-    def forward_with_layers(self, h: Tensor, pos: Tensor) -> Tuple[Tensor, List[Tensor]]:
-        bs, seq_len, _ = h.shape
-        h_seq = h.transpose(0, 1)
-        pos_seq = pos.transpose(0, 1)
-        sos = self.sos.view(1, 1, -1).expand(1, bs, -1)
-        h_seq = torch.cat([sos, h_seq[:-1]], dim=0)
-
-        attn_mask = torch.triu(
-            torch.ones((seq_len, seq_len), dtype=torch.bool, device=h.device), diagonal=1
-        )
-        layers: List[Tensor] = []
-        for layer in self.layers:
-            h_seq = layer(h_seq + pos_seq, attn_mask)
-            layers.append(h_seq.transpose(0, 1))
-        return self.ln_f(h_seq).transpose(0, 1), layers
-
-
-def sinusoidal_pos_embed_pcp(embed_dim: int, centers: Tensor) -> Tensor:
-    """Sinusoidal 3D embedding matching PCP-MAE ``models/pos.py::get_pos_embed``."""
-    if embed_dim % 6 != 0:
-        raise ValueError(f"PCP-MAE embed_dim must be divisible by 6, got {embed_dim}.")
-    omega = torch.arange(embed_dim // 6, dtype=torch.float32, device=centers.device)
-    omega = 1.0 / (10000.0 ** (omega / (embed_dim / 6.0)))
-    parts = []
-    for axis in range(3):
-        angles = torch.einsum("bg,d->bgd", centers[:, :, axis], omega)
-        parts.extend((torch.sin(angles), torch.cos(angles)))
-    return torch.cat(parts, dim=-1)
-
-
-def sinusoidal_pos_embed_gpt(embed_dim: int, centers: Tensor, temperature: float = 1.0) -> Tensor:
-    """Sinusoidal 3D embedding matching PointGPT ``PositionEmbeddingCoordsSine(3, D, 1.0)``."""
-    num_pos_feats = (embed_dim // 3 // 2) * 2
-    padding = embed_dim - num_pos_feats * 3
-    dim_t = torch.arange(num_pos_feats, dtype=torch.float32, device=centers.device)
-    dim_t = temperature ** (2 * torch.div(dim_t, 2, rounding_mode="trunc") / num_pos_feats)
-
-    scaled = (centers * (2.0 * math.pi)).unsqueeze(-1) / dim_t
-    emb = torch.stack([scaled[..., 0::2].sin(), scaled[..., 1::2].cos()], dim=-1).reshape(*centers.shape[:-1], -1)
-    return F.pad(emb, (0, padding)) if padding > 0 else emb
-
-
-def _mlp_pos_embed(in_dim: int, hidden_dim: int, out_dim: int) -> nn.Sequential:
-    return nn.Sequential(nn.Linear(in_dim, hidden_dim), nn.GELU(), nn.Linear(hidden_dim, out_dim))
-
-
 class _BaseBackboneExtractor(nn.Module):
-    """Shared patching and standardized `.npz` dictionary formatting."""
+    """Shared patching and standardized numpy `.npz` dictionary formatting."""
 
     def __init__(self, num_groups: int, group_size: int, sort_centers: bool = False):
         super().__init__()
@@ -213,6 +50,49 @@ class _BaseBackboneExtractor(nn.Module):
         raise NotImplementedError
 
 
+class _PatchViTBackbone(_BaseBackboneExtractor):
+    """Shared ViT-without-CLS encoder for Point-MAE, PCP-MAE, and point2vec."""
+
+    def __init__(
+        self,
+        num_groups: int,
+        group_size: int,
+        depth: int,
+        embed_dim: int,
+        num_heads: int,
+        *,
+        conv_bias: bool,
+        qkv_bias: bool,
+        use_sinusoidal_pcp_pos: bool,
+    ):
+        super().__init__(num_groups=num_groups, group_size=group_size)
+        self.embed_dim = embed_dim
+        self.use_sinusoidal_pcp_pos = use_sinusoidal_pcp_pos
+        self.encoder = MiniPointNet(encoder_channel=embed_dim, conv_bias=conv_bias)
+        self.pos_embed = (
+            mlp_pos_embed(embed_dim, embed_dim, embed_dim)
+            if use_sinusoidal_pcp_pos
+            else mlp_pos_embed(3, 128, embed_dim)
+        )
+        self.blocks = ViTStack(embed_dim=embed_dim, depth=depth, num_heads=num_heads, qkv_bias=qkv_bias)
+        self.norm = nn.LayerNorm(embed_dim)
+
+    def forward_patches(self, neighborhood: Tensor, centers: Tensor) -> Dict[str, Tensor]:
+        x = self.encoder(neighborhood)
+        pos_in = sinusoidal_pos_embed_pcp(self.embed_dim, centers) if self.use_sinusoidal_pcp_pos else centers
+        pos = self.pos_embed(pos_in)
+        x, layers = self.blocks.forward_with_layers(x, pos)
+        x = self.norm(x)
+        out: Dict[str, Tensor] = {
+            "patch_tokens": x,
+            "patch_pos_embeddings": pos,
+            "group_centers": centers,
+        }
+        for i, feat in enumerate(layers):
+            out[f"layer_features_{i}"] = feat
+        return out
+
+
 class PointBERTBackbone(_BaseBackboneExtractor):
     """Pure-PyTorch Point-BERT encoder matching ``transformer_q.*`` checkpoint keys."""
 
@@ -222,7 +102,7 @@ class PointBERTBackbone(_BaseBackboneExtractor):
         self.reduce_dim = nn.Linear(256, embed_dim)
         self.cls_token = nn.Parameter(torch.zeros(1, 1, embed_dim))
         self.cls_pos = nn.Parameter(torch.zeros(1, 1, embed_dim))
-        self.pos_embed = _mlp_pos_embed(3, 128, embed_dim)
+        self.pos_embed = mlp_pos_embed(3, 128, embed_dim)
         self.blocks = ViTStack(embed_dim=embed_dim, depth=depth, num_heads=num_heads, qkv_bias=False)
         self.norm = nn.LayerNorm(embed_dim)
 
@@ -241,57 +121,6 @@ class PointBERTBackbone(_BaseBackboneExtractor):
             "patch_tokens": patch_tokens,
             "cls_pos_embeddings": pos[:, 0],
             "patch_pos_embeddings": pos[:, 1:],
-            "group_centers": centers,
-        }
-        for i, feat in enumerate(layers):
-            out[f"layer_features_{i}"] = feat
-        return out
-
-
-class PointMAEBackbone(_BaseBackboneExtractor):
-    """Pure-PyTorch Point-MAE encoder matching ``MAE_encoder.*`` checkpoint keys."""
-
-    def __init__(self, num_groups: int = 64, group_size: int = 32, depth: int = 12, embed_dim: int = 384, num_heads: int = 6):
-        super().__init__(num_groups=num_groups, group_size=group_size)
-        self.encoder = MiniPointNet(encoder_channel=embed_dim, conv_bias=True)
-        self.pos_embed = _mlp_pos_embed(3, 128, embed_dim)
-        self.blocks = ViTStack(embed_dim=embed_dim, depth=depth, num_heads=num_heads, qkv_bias=False)
-        self.norm = nn.LayerNorm(embed_dim)
-
-    def forward_patches(self, neighborhood: Tensor, centers: Tensor) -> Dict[str, Tensor]:
-        x = self.encoder(neighborhood)
-        pos = self.pos_embed(centers)
-        x, layers = self.blocks.forward_with_layers(x, pos)
-        x = self.norm(x)
-        out: Dict[str, Tensor] = {
-            "patch_tokens": x,
-            "patch_pos_embeddings": pos,
-            "group_centers": centers,
-        }
-        for i, feat in enumerate(layers):
-            out[f"layer_features_{i}"] = feat
-        return out
-
-
-class PCPMAEBackbone(_BaseBackboneExtractor):
-    """Pure-PyTorch PCP-MAE encoder matching ``MAE_encoder.*`` checkpoint keys."""
-
-    def __init__(self, num_groups: int = 64, group_size: int = 32, depth: int = 12, embed_dim: int = 384, num_heads: int = 6):
-        super().__init__(num_groups=num_groups, group_size=group_size)
-        self.embed_dim = embed_dim
-        self.encoder = MiniPointNet(encoder_channel=embed_dim, conv_bias=True)
-        self.pos_embed = _mlp_pos_embed(embed_dim, embed_dim, embed_dim)
-        self.blocks = ViTStack(embed_dim=embed_dim, depth=depth, num_heads=num_heads, qkv_bias=False)
-        self.norm = nn.LayerNorm(embed_dim)
-
-    def forward_patches(self, neighborhood: Tensor, centers: Tensor) -> Dict[str, Tensor]:
-        x = self.encoder(neighborhood)
-        pos = self.pos_embed(sinusoidal_pos_embed_pcp(self.embed_dim, centers))
-        x, layers = self.blocks.forward_with_layers(x, pos)
-        x = self.norm(x)
-        out: Dict[str, Tensor] = {
-            "patch_tokens": x,
-            "patch_pos_embeddings": pos,
             "group_centers": centers,
         }
         for i, feat in enumerate(layers):
@@ -320,31 +149,6 @@ class PointGPTBackbone(_BaseBackboneExtractor):
         out: Dict[str, Tensor] = {
             "patch_tokens": x,
             "patch_pos_embeddings": pos_abs,
-            "group_centers": centers,
-        }
-        for i, feat in enumerate(layers):
-            out[f"layer_features_{i}"] = feat
-        return out
-
-
-class Point2VecBackbone(_BaseBackboneExtractor):
-    """Pure-PyTorch point2vec student encoder matching Lightning ``state_dict`` keys."""
-
-    def __init__(self, num_groups: int = 64, group_size: int = 32, depth: int = 12, embed_dim: int = 384, num_heads: int = 6):
-        super().__init__(num_groups=num_groups, group_size=group_size)
-        self.encoder = MiniPointNet(encoder_channel=embed_dim, conv_bias=False)
-        self.pos_embed = _mlp_pos_embed(3, 128, embed_dim)
-        self.blocks = ViTStack(embed_dim=embed_dim, depth=depth, num_heads=num_heads, qkv_bias=True)
-        self.norm = nn.LayerNorm(embed_dim)
-
-    def forward_patches(self, neighborhood: Tensor, centers: Tensor) -> Dict[str, Tensor]:
-        x = self.encoder(neighborhood)
-        pos = self.pos_embed(centers)
-        x, layers = self.blocks.forward_with_layers(x, pos)
-        x = self.norm(x)
-        out: Dict[str, Tensor] = {
-            "patch_tokens": x,
-            "patch_pos_embeddings": pos,
             "group_centers": centers,
         }
         for i, feat in enumerate(layers):
@@ -401,21 +205,20 @@ def build_backbone_model(
 ) -> _BaseBackboneExtractor:
     """Instantiate a pure-PyTorch backbone model without loading weights."""
     spec = get_backbone_spec(backbone_key)
-    resolved_group_size = spec.group_size if group_size is None else group_size
-    cls_map = {
-        "pbert": PointBERTBackbone,
-        "pmae": PointMAEBackbone,
-        "pcpmae": PCPMAEBackbone,
-        "pgpt": PointGPTBackbone,
-        "p2vec": Point2VecBackbone,
-    }
-    return cls_map[spec.key](
-        num_groups=num_groups,
-        group_size=resolved_group_size,
-        depth=spec.n_blocks,
-        embed_dim=spec.embed_dim,
-        num_heads=spec.num_heads,
-    )
+    gsize = spec.group_size if group_size is None else group_size
+    common = dict(num_groups=num_groups, group_size=gsize, depth=spec.n_blocks, embed_dim=spec.embed_dim, num_heads=spec.num_heads)
+
+    if spec.key == "pbert":
+        return PointBERTBackbone(**common)
+    if spec.key == "pgpt":
+        return PointGPTBackbone(**common)
+    if spec.key == "pmae":
+        return _PatchViTBackbone(**common, conv_bias=True, qkv_bias=False, use_sinusoidal_pcp_pos=False)
+    if spec.key == "pcpmae":
+        return _PatchViTBackbone(**common, conv_bias=True, qkv_bias=False, use_sinusoidal_pcp_pos=True)
+    if spec.key == "p2vec":
+        return _PatchViTBackbone(**common, conv_bias=False, qkv_bias=True, use_sinusoidal_pcp_pos=False)
+    raise ValueError(f"Unsupported backbone key: {spec.key}")
 
 
 def load_backbone_extractor(
@@ -438,18 +241,12 @@ def load_backbone_extractor(
         "pcpmae": "MAE_encoder.",
         "pgpt": "GPT_Transformer.",
     }
-    if spec.key == "p2vec":
-        mapped = _remap_point2vec_state(raw_state)
-    else:
-        mapped = _strip_prefix(raw_state, prefix_map[spec.key])
+    mapped = _remap_point2vec_state(raw_state) if spec.key == "p2vec" else _strip_prefix(raw_state, prefix_map[spec.key])
 
-    # Point-BERT checkpoints may store patch encoder weights either inline or in a separate dVAE ckpt.
-    if spec.key == "pbert" and dvae_ckpt is not None:
-        if not any(k.startswith("encoder.") for k in mapped):
-            dvae_raw = _extract_raw_state_dict(Path(dvae_ckpt), torch_device)
-            for k, v in dvae_raw.items():
-                if k.startswith("encoder."):
-                    mapped[k] = v
+    if spec.key == "pbert" and dvae_ckpt is not None and not any(k.startswith("encoder.") for k in mapped):
+        for k, v in _extract_raw_state_dict(Path(dvae_ckpt), torch_device).items():
+            if k.startswith("encoder."):
+                mapped[k] = v
 
     _load_strict_encoder_weights(model, mapped, label=spec.display_name)
     model.eval()
