@@ -1,84 +1,119 @@
+"""DETR-style Transformer decoder used by FILTR to cross-attend queries to point features."""
+
+from __future__ import annotations
+
 import copy
+
 import torch
 import torch.nn.functional as F
-from torch import nn
+from torch import Tensor, nn
 
 
 class Transformer(nn.Module):
-    def __init__(self, 
-                 d_model: int, 
-                 nhead: int,
-                 num_decoder_layers: int, 
-                 dim_feedforward: int, 
-                 dropout: float,
-                 activation: str, 
-                 normalize_before: bool,
-                 return_intermediate_dec: bool
-                 ):
+    """Multi-layer Transformer decoder mapping learned queries and encoder memory to query states."""
+
+    def __init__(
+        self,
+        d_model: int,
+        nhead: int,
+        num_decoder_layers: int,
+        dim_feedforward: int,
+        dropout: float,
+        activation: str,
+        normalize_before: bool,
+        return_intermediate_dec: bool,
+    ):
         super().__init__()
-        decoder_layer = TransformerDecoderLayer(d_model, nhead, dim_feedforward,
-                                                dropout, activation, normalize_before)
-        decoder_norm = nn.LayerNorm(d_model)
-        self.decoder = TransformerDecoder(decoder_layer, num_decoder_layers, decoder_norm,
-                                          return_intermediate=return_intermediate_dec)
+        if num_decoder_layers < 1:
+            raise ValueError(f"num_decoder_layers must be >= 1, got {num_decoder_layers}.")
+        decoder_layer = TransformerDecoderLayer(
+            d_model, nhead, dim_feedforward, dropout, activation, normalize_before
+        )
+        self.decoder = TransformerDecoder(
+            decoder_layer,
+            num_decoder_layers,
+            norm=nn.LayerNorm(d_model),
+            return_intermediate=return_intermediate_dec,
+        )
         self._reset_parameters()
         self.d_model = d_model
         self.nhead = nhead
 
-    def _reset_parameters(self):
-        for p in self.parameters():
-            if p.dim() > 1:
-                nn.init.xavier_uniform_(p)
+    def _reset_parameters(self) -> None:
+        for param in self.parameters():
+            if param.dim() > 1:
+                nn.init.xavier_uniform_(param)
 
-    def forward(self, src, query_embed, pos_embed):
-        bs, s, c = src.shape  # (bs, s, c)
-        src = src.permute(1, 0, 2)  # (s, bs, c)
-        pos_embed = pos_embed.permute(1, 0, 2)  # (s, bs, c)
-        query_embed = query_embed.unsqueeze(1).repeat(1, bs, 1)  # (q, bs, c)
-        tgt = torch.zeros_like(query_embed)  # (q, bs, c)
-        memory = src  # (s, bs, c)
-        hs = self.decoder(tgt, memory, pos=pos_embed, query_pos=query_embed)
-        return hs.transpose(1, 2), memory.permute(1, 0, 2)  # (l, bs, q, c), (bs, s, c) 
+    def forward(self, src: Tensor, query_embed: Tensor, pos_embed: Tensor):
+        """Decode ``src [B, S, C]`` with ``query_embed [Q, C]`` into ``([L, B, Q, C], [B, S, C])``."""
+        bs = src.shape[0]
+        memory = src.permute(1, 0, 2)
+        pos = pos_embed.permute(1, 0, 2)
+        queries = query_embed.unsqueeze(1).repeat(1, bs, 1)
+        tgt = torch.zeros_like(queries)
+        hs = self.decoder(tgt, memory, pos=pos, query_pos=queries)
+        return hs.transpose(1, 2), memory.permute(1, 0, 2)
 
 
 class TransformerDecoder(nn.Module):
-    def __init__(self, decoder_layer, num_layers, norm=None, return_intermediate=False):
+    """Stack of ``TransformerDecoderLayer`` blocks with optional intermediate outputs."""
+
+    def __init__(self, decoder_layer: nn.Module, num_layers: int, norm=None, return_intermediate: bool = False):
         super().__init__()
-        self.layers = _get_clones(decoder_layer, num_layers)
+        self.layers = nn.ModuleList([copy.deepcopy(decoder_layer) for _ in range(num_layers)])
         self.num_layers = num_layers
         self.norm = norm
         self.return_intermediate = return_intermediate
 
-    def forward(self, tgt, memory,
-                tgt_mask=None,
-                memory_mask=None,
-                tgt_key_padding_mask=None,
-                memory_key_padding_mask=None,
-                pos=None,
-                query_pos=None):
+    def forward(
+        self,
+        tgt: Tensor,
+        memory: Tensor,
+        tgt_mask=None,
+        memory_mask=None,
+        tgt_key_padding_mask=None,
+        memory_key_padding_mask=None,
+        pos=None,
+        query_pos=None,
+    ) -> Tensor:
         output = tgt
         intermediate = []
         for layer in self.layers:
-            output = layer(output, memory, tgt_mask=tgt_mask,
-                           memory_mask=memory_mask,
-                           tgt_key_padding_mask=tgt_key_padding_mask,
-                           memory_key_padding_mask=memory_key_padding_mask,
-                           pos=pos, query_pos=query_pos)
+            output = layer(
+                output,
+                memory,
+                tgt_mask=tgt_mask,
+                memory_mask=memory_mask,
+                tgt_key_padding_mask=tgt_key_padding_mask,
+                memory_key_padding_mask=memory_key_padding_mask,
+                pos=pos,
+                query_pos=query_pos,
+            )
             if self.return_intermediate:
-                intermediate.append(self.norm(output))
+                intermediate.append(self.norm(output) if self.norm is not None else output)
+
         if self.norm is not None:
             output = self.norm(output)
             if self.return_intermediate:
-                intermediate.pop()
-                intermediate.append(output)
+                intermediate[-1] = output
+
         if self.return_intermediate:
-            return torch.stack(intermediate)  # (l, q, bs, c)
-        return output.unsqueeze(0)  # (1, q, bs, c)
+            return torch.stack(intermediate)
+        return output.unsqueeze(0)
 
 
 class TransformerDecoderLayer(nn.Module):
-    def __init__(self, d_model, nhead, dim_feedforward=2048, dropout=0.1,
-                 activation="relu", normalize_before=False):
+    """Single pre-norm or post-norm self-attention + cross-attention + FFN decoder layer."""
+
+    def __init__(
+        self,
+        d_model: int,
+        nhead: int,
+        dim_feedforward: int = 2048,
+        dropout: float = 0.1,
+        activation: str = "relu",
+        normalize_before: bool = False,
+    ):
         super().__init__()
         self.self_attn = nn.MultiheadAttention(d_model, nhead, dropout=dropout)
         self.multihead_attn = nn.MultiheadAttention(d_model, nhead, dropout=dropout)
@@ -94,150 +129,65 @@ class TransformerDecoderLayer(nn.Module):
         self.activation = _get_activation_fn(activation)
         self.normalize_before = normalize_before
 
-    def with_pos_embed(self, tensor, pos):
+    @staticmethod
+    def _with_pos(tensor: Tensor, pos: Tensor | None) -> Tensor:
         return tensor if pos is None else tensor + pos
 
-    def forward_post(self, tgt, memory,
-                     tgt_mask=None,
-                     memory_mask=None,
-                     tgt_key_padding_mask=None,
-                     memory_key_padding_mask=None,
-                     pos=None,
-                     query_pos=None):
-        q = k = self.with_pos_embed(tgt, query_pos)
-        tgt2 = self.self_attn(q, k, value=tgt, attn_mask=tgt_mask,
-                              key_padding_mask=tgt_key_padding_mask)[0]
-        tgt = tgt + self.dropout1(tgt2)
-        tgt = self.norm1(tgt)
-        tgt2 = self.multihead_attn(query=self.with_pos_embed(tgt, query_pos),
-                                   key=self.with_pos_embed(memory, pos),
-                                   value=memory, attn_mask=memory_mask,
-                                   key_padding_mask=memory_key_padding_mask)[0]
-        tgt = tgt + self.dropout2(tgt2)
-        tgt = self.norm2(tgt)
-        tgt2 = self.linear2(self.dropout(self.activation(self.linear1(tgt))))
-        tgt = tgt + self.dropout3(tgt2)
-        tgt = self.norm3(tgt)
-        return tgt
+    def forward_post(
+        self, tgt, memory, tgt_mask=None, memory_mask=None,
+        tgt_key_padding_mask=None, memory_key_padding_mask=None, pos=None, query_pos=None,
+    ):
+        q = k = self._with_pos(tgt, query_pos)
+        tgt = self.norm1(tgt + self.dropout1(
+            self.self_attn(q, k, value=tgt, attn_mask=tgt_mask, key_padding_mask=tgt_key_padding_mask)[0]
+        ))
+        tgt = self.norm2(tgt + self.dropout2(
+            self.multihead_attn(
+                query=self._with_pos(tgt, query_pos),
+                key=self._with_pos(memory, pos),
+                value=memory,
+                attn_mask=memory_mask,
+                key_padding_mask=memory_key_padding_mask,
+            )[0]
+        ))
+        ffn = self.linear2(self.dropout(self.activation(self.linear1(tgt))))
+        return self.norm3(tgt + self.dropout3(ffn))
 
-    def forward_pre(self, tgt, memory,
-                    tgt_mask=None,
-                    memory_mask=None,
-                    tgt_key_padding_mask=None,
-                    memory_key_padding_mask=None,
-                    pos=None,
-                    query_pos=None):
-        tgt2 = self.norm1(tgt)
-        q = k = self.with_pos_embed(tgt2, query_pos)
-        tgt2 = self.self_attn(q, k, value=tgt2, attn_mask=tgt_mask,
-                              key_padding_mask=tgt_key_padding_mask)[0]
-        tgt = tgt + self.dropout1(tgt2)
-        tgt2 = self.norm2(tgt)
-        tgt2 = self.multihead_attn(query=self.with_pos_embed(tgt2, query_pos),
-                                   key=self.with_pos_embed(memory, pos),
-                                   value=memory, attn_mask=memory_mask,
-                                   key_padding_mask=memory_key_padding_mask)[0]
-        tgt = tgt + self.dropout2(tgt2)
-        tgt2 = self.norm3(tgt)
-        tgt2 = self.linear2(self.dropout(self.activation(self.linear1(tgt2))))
-        tgt = tgt + self.dropout3(tgt2)
-        return tgt
+    def forward_pre(
+        self, tgt, memory, tgt_mask=None, memory_mask=None,
+        tgt_key_padding_mask=None, memory_key_padding_mask=None, pos=None, query_pos=None,
+    ):
+        tgt_norm = self.norm1(tgt)
+        q = k = self._with_pos(tgt_norm, query_pos)
+        tgt = tgt + self.dropout1(
+            self.self_attn(q, k, value=tgt_norm, attn_mask=tgt_mask, key_padding_mask=tgt_key_padding_mask)[0]
+        )
+        tgt_norm = self.norm2(tgt)
+        tgt = tgt + self.dropout2(
+            self.multihead_attn(
+                query=self._with_pos(tgt_norm, query_pos),
+                key=self._with_pos(memory, pos),
+                value=memory,
+                attn_mask=memory_mask,
+                key_padding_mask=memory_key_padding_mask,
+            )[0]
+        )
+        ffn = self.linear2(self.dropout(self.activation(self.linear1(self.norm3(tgt)))))
+        return tgt + self.dropout3(ffn)
 
-    def forward(self, tgt, memory,
-                tgt_mask=None,
-                memory_mask=None,
-                tgt_key_padding_mask=None,
-                memory_key_padding_mask=None,
-                pos=None,
-                query_pos=None):
-        if self.normalize_before:
-            return self.forward_pre(tgt, memory, tgt_mask, memory_mask,
-                                    tgt_key_padding_mask, memory_key_padding_mask, pos, query_pos)
-        return self.forward_post(tgt, memory, tgt_mask, memory_mask,
-                                 tgt_key_padding_mask, memory_key_padding_mask, pos, query_pos)
+    def forward(
+        self, tgt, memory, tgt_mask=None, memory_mask=None,
+        tgt_key_padding_mask=None, memory_key_padding_mask=None, pos=None, query_pos=None,
+    ):
+        fn = self.forward_pre if self.normalize_before else self.forward_post
+        return fn(
+            tgt, memory, tgt_mask, memory_mask,
+            tgt_key_padding_mask, memory_key_padding_mask, pos, query_pos,
+        )
 
 
-def _get_clones(module, N):
-    return nn.ModuleList([copy.deepcopy(module) for i in range(N)])
-
-
-
-class TransformerEncoder(nn.Module):
-
-    def __init__(self, encoder_layer, num_layers, norm=None):
-        super().__init__()
-        self.layers = _get_clones(encoder_layer, num_layers)
-        self.num_layers = num_layers
-        self.norm = norm
-
-    def forward(self, src, mask=None, src_key_padding_mask=None, pos=None):
-        output = src
-
-        for layer in self.layers:
-            output = layer(output, src_mask=mask,
-                           src_key_padding_mask=src_key_padding_mask, pos=pos)
-
-        if self.norm is not None:
-            output = self.norm(output)
-
-        return output
-    
-
-class TransformerEncoderLayer(nn.Module):
-
-    def __init__(self, d_model, nhead, dim_feedforward=2048, dropout=0.1,
-                 activation="relu", normalize_before=False):
-        super().__init__()
-        self.self_attn = nn.MultiheadAttention(d_model, nhead, dropout=dropout)
-        # Implementation of Feedforward model
-        self.linear1 = nn.Linear(d_model, dim_feedforward)
-        self.dropout = nn.Dropout(dropout)
-        self.linear2 = nn.Linear(dim_feedforward, d_model)
-
-        self.norm1 = nn.LayerNorm(d_model)
-        self.norm2 = nn.LayerNorm(d_model)
-        self.dropout1 = nn.Dropout(dropout)
-        self.dropout2 = nn.Dropout(dropout)
-
-        self.activation = _get_activation_fn(activation)
-        self.normalize_before = normalize_before
-
-    def with_pos_embed(self, tensor, pos):
-        return tensor if pos is None else tensor + pos
-
-    def forward_post(self, src, src_mask = None, src_key_padding_mask = None, pos = None):
-        q = k = self.with_pos_embed(src, pos)
-        src2 = self.self_attn(q, k, value=src, attn_mask=src_mask,
-                              key_padding_mask=src_key_padding_mask)[0]
-        src = src + self.dropout1(src2)
-        src = self.norm1(src)
-        src2 = self.linear2(self.dropout(self.activation(self.linear1(src))))
-        src = src + self.dropout2(src2)
-        src = self.norm2(src)
-        return src
-
-    def forward_pre(self, src, src_mask = None, src_key_padding_mask = None, pos = None):
-        src2 = self.norm1(src)
-        q = k = self.with_pos_embed(src2, pos)
-        src2 = self.self_attn(q, k, value=src2, attn_mask=src_mask,
-                              key_padding_mask=src_key_padding_mask)[0]
-        src = src + self.dropout1(src2)
-        src2 = self.norm2(src)
-        src2 = self.linear2(self.dropout(self.activation(self.linear1(src2))))
-        src = src + self.dropout2(src2)
-        return src
-
-    def forward(self, src, src_mask = None, src_key_padding_mask = None, pos = None):
-        if self.normalize_before:
-            return self.forward_pre(src, src_mask, src_key_padding_mask, pos)
-        return self.forward_post(src, src_mask, src_key_padding_mask, pos)
-
-
-def _get_activation_fn(activation):
-    if activation == "relu":
-        return F.relu
-    if activation == "gelu":
-        return F.gelu
-    if activation == "glu":
-        return F.glu
-    raise RuntimeError(f"activation should be relu/gelu, not {activation}.")
+def _get_activation_fn(activation: str):
+    activations = {"relu": F.relu, "gelu": F.gelu, "glu": F.glu}
+    if activation not in activations:
+        raise ValueError(f"Unsupported activation '{activation}'; choose from {sorted(activations)}.")
+    return activations[activation]

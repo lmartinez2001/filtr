@@ -27,7 +27,7 @@ network:
     activation: relu
 
 criterion:
-  _target_: models.filtr.SetCriterion
+  _target_: models.criterion.SetCriterion
   matcher:
     _target_: models.pd_matcher.HungarianMatcherPersistence
     cost_coord: 1.0

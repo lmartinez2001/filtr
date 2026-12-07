@@ -1,48 +1,35 @@
+"""Per-point PointNet feature extractor (prior to global pooling)."""
+
+from __future__ import annotations
+
 import torch.nn as nn
-import torch.nn.functional as F
+
+
+def _shared_mlp_layer(in_channels: int, out_channels: int) -> nn.Sequential:
+    return nn.Sequential(
+        nn.Conv1d(in_channels, out_channels, kernel_size=1),
+        nn.BatchNorm1d(out_channels),
+        nn.ReLU(inplace=True),
+    )
 
 
 class PointNet(nn.Module):
-    def __init__(self, dropout, input_dim, intermediate_dim, feature_dim):
+    """Extract per-point embeddings ``[B, N, feature_dim]`` from raw ``[B, N, input_dim]`` clouds."""
+
+    def __init__(self, dropout: float, input_dim: int, intermediate_dim: int, feature_dim: int):
         super().__init__()
         self.dropout = dropout
-
-        self.input_dim = input_dim
-        self.intermediate_dim = intermediate_dim
-
-        self.feature_dim = feature_dim
-
         self.shared1 = nn.Sequential(
-            self._make_linear(self.input_dim, 64, shared=True),
-            self._make_linear(64, self.intermediate_dim, shared=True),
+            _shared_mlp_layer(input_dim, 64),
+            _shared_mlp_layer(64, intermediate_dim),
         )
-
         self.shared2 = nn.Sequential(
-            self._make_linear(self.intermediate_dim, 64, shared=True),
-            self._make_linear(64, 128, shared=True),
-            self._make_linear(128, self.feature_dim, shared=True),
+            _shared_mlp_layer(intermediate_dim, 64),
+            _shared_mlp_layer(64, 128),
+            _shared_mlp_layer(128, feature_dim),
         )
-
 
     def forward(self, x):
-        # x: [B, N, 3]
-        x = x.transpose(1, 2)  # [B, 3, N]
-        x = self.shared1(x)  # [B, 64, N]
-        x = self.shared2(x)  # [B, 1024, N]
-        x = x.transpose(1, 2)  # [B, N, 1024]
-
-        return x
-
-
-    def _make_linear(self, in_features, out_features, shared=False):
-        layers = []
-        if shared:
-            layers += [
-                nn.Conv1d(
-                    in_channels=in_features, out_channels=out_features, kernel_size=1
-                )
-            ]
-        else:
-            layers += [nn.Linear(in_features, out_features)]
-        layers += [nn.BatchNorm1d(out_features), nn.ReLU()]
-        return nn.Sequential(*layers)
+        x = x.transpose(1, 2)
+        x = self.shared2(self.shared1(x))
+        return x.transpose(1, 2)
