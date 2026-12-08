@@ -9,9 +9,7 @@
   <a href="https://filtr-topology.github.io/"><img src="https://img.shields.io/badge/Project-Website-2563eb?style=flat&logo=githubpages&logoColor=white&labelColor=1f2937" alt="Project Website"></a>
   <a href="https://huggingface.co/datasets/LouisM2001/donut"><img src="https://img.shields.io/badge/Dataset-DONUT-d97706?style=flat&logo=huggingface&logoColor=white&labelColor=1f2937" alt="DONUT Dataset"></a>
   <a href="https://huggingface.co/LouisM2001/filtr"><img src="https://img.shields.io/badge/Checkpoints-Hugging_Face-0f766e?style=flat&logo=huggingface&logoColor=white&labelColor=1f2937" alt="FILTR Checkpoints"></a>
-  <a href="https://github.com/lmartinez2001/filtr/actions/workflows/tests.yml"><img src="https://img.shields.io/github/actions/workflow/status/lmartinez2001/filtr/tests.yml?branch=main&style=flat&logo=githubactions&logoColor=white&label=CI&labelColor=1f2937" alt="CI Tests"></a>
   <a href="pyproject.toml"><img src="https://img.shields.io/badge/Python-3.10+-3776ab?style=flat&logo=python&logoColor=white&labelColor=1f2937" alt="Python 3.10+"></a>
-  <a href="https://docs.astral.sh/uv/"><img src="https://img.shields.io/badge/uv-locked-6d28d9?style=flat&logo=uv&logoColor=white&labelColor=1f2937" alt="Managed with uv"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-475569?style=flat&labelColor=1f2937" alt="MIT License"></a>
 </p>
 
