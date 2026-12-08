@@ -38,7 +38,7 @@ eval.py       # Checkpoint evaluation CLI (W1-L2, W2, dB, PIE)
 
 ## Installation
 
-FILTR uses [`uv`](https://docs.astral.sh/uv/) for fast, reproducible environments on Python 3.10+ (CPU, CUDA, or MPS):
+FILTR uses [`uv`](https://docs.astral.sh/uv/) on Python 3.10+ (CPU, CUDA, or MPS):
 
 ```bash
 git clone https://github.com/lmartinez2001/filtr.git
