@@ -52,6 +52,12 @@ def parse_arguments() -> argparse.Namespace:
     parser.add_argument("--out_points", type=int, default=2048, help="Effective resolution for patch count (G = out_points // group_size).")
     parser.add_argument("--seed", type=int, default=0, help="Base seed for deterministic subsampling.")
     parser.add_argument(
+        "--dtype",
+        choices=("float32", "float16"),
+        default="float32",
+        help="Floating-point storage precision for saved .npz feature arrays (default: float32).",
+    )
+    parser.add_argument(
         "--device",
         type=str,
         default="cuda" if torch.cuda.is_available() else "cpu",
@@ -114,6 +120,11 @@ def main() -> int:
         try:
             pcd = load_normalized_pcd(sample_path, args.in_points, seed=args.seed).unsqueeze(0).to(device)
             payload = extractor.extract(pcd)
+            if args.dtype == "float16":
+                payload = {
+                    k: (v.astype(np.float16) if isinstance(v, np.ndarray) and np.issubdtype(v.dtype, np.floating) else v)
+                    for k, v in payload.items()
+                }
             payload["sample_name"] = sample_path.stem
             np.savez(out_path, **payload)
         except Exception as exc:

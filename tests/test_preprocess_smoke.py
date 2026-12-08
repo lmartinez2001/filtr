@@ -94,7 +94,7 @@ def test_topology_stats_backbone_and_checkpoint_clis_smoke(toy_dataset_root):
                 "--backbone", backbone,
                 "--pcd_dir", str(toy_dataset_root / "pcd"),
                 "--output_dir", str(toy_dataset_root / "feats"),
-                "--in_points", "4", "--out_points", "2048", "--dry_run",
+                "--in_points", "4", "--out_points", "2048", "--dtype", "float16", "--dry_run",
             ],
             check=True,
         )

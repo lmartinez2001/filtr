@@ -100,6 +100,18 @@ uv run python preprocess/datasets/get_donut.py data/donut --only pcd
 uv run python preprocess/datasets/get_donut.py data/donut --only pcd --max_samples 16
 ```
 
+Preprocessed DONUT point clouds, $\alpha$-persistence diagrams, manifests, and `float16` 12-layer backbone features for all 5 encoders are also hosted at [`LouisM2001/donut-filtr`](https://huggingface.co/datasets/LouisM2001/donut-filtr):
+
+```bash
+# Example: download manifests, alpha diagrams, and Point-BERT fp16 features
+uv run hf download LouisM2001/donut-filtr --repo-type dataset \
+  --include "manifests/*" "diagrams_alpha/*" "features/pbert/*" \
+  --local-dir /tmp/donut_filtr
+mkdir -p data/donut && cp /tmp/donut_filtr/manifests/* data/donut/
+tar -xzf /tmp/donut_filtr/diagrams_alpha/diagrams_alpha.tar.gz -C data/donut
+for f in /tmp/donut_filtr/features/pbert/*.tar.gz; do tar -xzf "$f" -C data/donut; done
+```
+
 ## 3. Extract Pretrained Backbone Features
 
 All 5 backbones (`pbert`, `pmae`, `pcpmae`, `pgpt`, `p2vec`) run in pure PyTorch with standardized output paths (`data/donut/features/<backbone>/out_2048/in_1024/`) and `.npz` keys:
@@ -112,6 +124,7 @@ uv run python preprocess/features_extraction/extract_backbone_features.py \
   --output_dir data/donut/features \
   --in_points 1024 \
   --out_points 2048 \
+  --dtype float16 \
   --seed 0
 ```
 
