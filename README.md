@@ -100,16 +100,16 @@ uv run python preprocess/datasets/get_donut.py data/donut --only pcd
 uv run python preprocess/datasets/get_donut.py data/donut --only pcd --max_samples 16
 ```
 
-Preprocessed DONUT point clouds, $\alpha$-persistence diagrams, manifests, and `float16` 12-layer backbone features for all 5 encoders are also hosted at [`LouisM2001/donut-filtr`](https://huggingface.co/datasets/LouisM2001/donut-filtr):
+Preprocessed DONUT point clouds, $\alpha$-persistence diagrams, manifests, and `float16` 12-layer backbone features for all 5 encoders are hosted under `dataset/` in [`LouisM2001/filtr`](https://huggingface.co/LouisM2001/filtr):
 
 ```bash
 # Example: download manifests, alpha diagrams, and Point-BERT fp16 features
-uv run hf download LouisM2001/donut-filtr --repo-type dataset \
-  --include "manifests/*" "diagrams_alpha/*" "features/pbert/*" \
-  --local-dir /tmp/donut_filtr
-mkdir -p data/donut && cp /tmp/donut_filtr/manifests/* data/donut/
-tar -xzf /tmp/donut_filtr/diagrams_alpha/diagrams_alpha.tar.gz -C data/donut
-for f in /tmp/donut_filtr/features/pbert/*.tar.gz; do tar -xzf "$f" -C data/donut; done
+uv run hf download LouisM2001/filtr \
+  --include "dataset/manifests/*" "dataset/diagrams_alpha/*" "dataset/features/pbert/*" \
+  --local-dir /tmp/filtr_data
+mkdir -p data/donut && cp /tmp/filtr_data/dataset/manifests/* data/donut/
+tar -xzf /tmp/filtr_data/dataset/diagrams_alpha/diagrams_alpha.tar.gz -C data/donut
+for f in /tmp/filtr_data/dataset/features/pbert/*.tar.gz; do tar -xzf "$f" -C data/donut; done
 ```
 
 ## 3. Extract Pretrained Backbone Features
