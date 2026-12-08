@@ -17,7 +17,7 @@
 
 ## Overview
 
-FILTR predicts persistence diagrams from pretrained 3D point-cloud encoder features in a single feed-forward pass. All pretrained backbone feature extractors (Point-BERT, Point-MAE, PCP-MAE, PointGPT, point2vec), topology preprocessing, training, and evaluation run in **pure PyTorch + Gudhi**—no devcontainer, submodules, or legacy CUDA extensions required.
+FILTR predicts persistence diagrams from pretrained 3D point-cloud encoder features in a single feed-forward pass. All pretrained backbone feature extractors (Point-BERT, Point-MAE, PCP-MAE, PointGPT, point2vec), topology preprocessing, training, and evaluation are implemented in PyTorch and Gudhi.
 
 <p align="center">
   <img src="static/model.png" alt="FILTR model overview">
@@ -33,7 +33,7 @@ models/       # FILTR, FILTREnd2End, SetCriterion, Hungarian matcher, and baseli
 training/     # Unified train/eval engine, checkpointing, tracking, scheduler, profiler
 preprocess/   # CLI scripts for DONUT download, diagrams, splits, and feature extraction
 train.py      # Hydra training entrypoint
-eval.py       # Checkpoint evaluation CLI (W2, dB, PIE)
+eval.py       # Checkpoint evaluation CLI (W1-L2, W2, dB, PIE)
 ```
 
 ## Installation
@@ -94,7 +94,7 @@ uv run python preprocess/datasets/get_donut.py data/donut
 # Point clouds and splits only
 uv run python preprocess/datasets/get_donut.py data/donut --only pcd
 
-# Fast smoke subset (streams only 16 samples per split without downloading full shards)
+# Fast smoke subset (streams 16 samples per split)
 uv run python preprocess/datasets/get_donut.py data/donut --only pcd --max_samples 16
 ```
 
@@ -113,7 +113,7 @@ uv run python preprocess/features_extraction/extract_backbone_features.py \
   --seed 0
 ```
 
-Swap `--backbone` and `--model_ckpt` for `pbert`, `pcpmae`, `pgpt`, or `p2vec` (pass `--dvae_ckpt ckpts/dvae.pth` for `pbert` if your checkpoint omits `encoder.*` weights, or `--dry_run` to validate inputs without weights).
+Swap `--backbone` and `--model_ckpt` for `pbert`, `pcpmae`, `pgpt`, or `p2vec` (pass `--dvae_ckpt ckpts/dvae.pth` for `pbert` to supply the dVAE patch encoder, or `--dry_run` to validate inputs).
 
 ## 4. Compute Persistence Diagrams
 
@@ -164,7 +164,7 @@ uv run python preprocess/datasets/create_splits.py \
   --output_suffix _out2048_in1024_pmae \
   --overwrite
 
-# End-to-end baselines (no precomputed tokens required)
+# End-to-end baselines (raw point clouds and diagrams)
 uv run python preprocess/datasets/create_splits.py \
   --diagram_dir data/donut/diagrams_alpha \
   --pcd_dir data/donut/pcd \
