@@ -7,6 +7,7 @@ import pytest
 from topology import (
     bottleneck_distance,
     compute_alpha_diagrams,
+    compute_persistence_image_bounds,
     compute_rips_diagrams,
     evaluate_diagram_pair,
     filter_persistence_quantile,
@@ -17,6 +18,7 @@ from topology import (
     save_persistence_diagrams,
     subsample_point_cloud,
     validate_point_cloud,
+    wasserstein1_l2_distance,
     wasserstein2_distance,
 )
 
@@ -104,16 +106,21 @@ def test_metrics_values_and_boundary_validation():
     pred = np.array([[0.15, 0.55], [0.25, 0.75]], dtype=np.float64)
     empty = np.empty((0, 2), dtype=np.float64)
 
+    assert np.isclose(wasserstein1_l2_distance(gt, gt), 0.0)
     assert np.isclose(wasserstein2_distance(gt, gt), 0.0)
     assert np.isclose(bottleneck_distance(gt, gt), 0.0)
     assert np.isclose(persistence_image_error(gt, gt), 0.0)
-    assert wasserstein2_distance(gt, pred) > 0.0
+    assert wasserstein1_l2_distance(gt, pred) > wasserstein2_distance(gt, pred) > 0.0
     assert np.isclose(bottleneck_distance(gt, pred), 0.05)
     assert persistence_image_error(gt, pred) > 0.0
 
+    assert np.isclose(wasserstein1_l2_distance(gt[:1], empty), 0.4 / np.sqrt(2.0))
     assert np.isclose(wasserstein2_distance(gt[:1], empty), np.sqrt(0.5 * 0.4**2))
     assert np.isclose(bottleneck_distance(gt[:1], empty), 0.2)
-    assert persistence_image(empty).shape == (20, 20)
+    assert persistence_image(empty).shape == (25, 25)
+
+    bounds, bw = compute_persistence_image_bounds([gt, pred])
+    assert bounds[0] < bounds[1] and bounds[2] < bounds[3] and bw > 0.0
 
     res = evaluate_diagram_pair(
         gt_pairs=gt[:1],
@@ -121,6 +128,7 @@ def test_metrics_values_and_boundary_validation():
         pred_exist_probs=np.array([0.9, 0.1]),
         exist_threshold=0.5,
     )
+    assert np.isclose(res["w1_l2"], 0.0) and res["w1_l2_raw"] > 0.0
     assert np.isclose(res["w2"], 0.0) and res["w2_raw"] > 0.0
 
     with pytest.raises(ValueError, match="exist_threshold"):

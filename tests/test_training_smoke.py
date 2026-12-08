@@ -125,7 +125,7 @@ def test_train_evaluate_and_eval_cli_smoke(toy_dataset_root, tmp_path):
     )
     metrics = json.loads(out_json.read_text(encoding="utf-8"))
     assert metrics["n_samples"] == 1
-    assert {"w2", "bottleneck", "pie", "w2_raw", "bottleneck_raw"} <= set(metrics)
+    assert {"w1_l2", "w1_l2_raw", "w2", "bottleneck", "pie", "w2_raw", "bottleneck_raw"} <= set(metrics)
 
 
 def test_train_one_epoch_raises_on_non_finite_loss(toy_dataset_root):

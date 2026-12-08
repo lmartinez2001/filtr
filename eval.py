@@ -18,7 +18,7 @@ from omegaconf import OmegaConf
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
-from topology.metrics import evaluate_diagram_pair
+from topology.metrics import compute_persistence_image_bounds, evaluate_diagram_pair
 from training.engine import forward_batch
 from training.tracking import configure_logging
 
@@ -62,8 +62,7 @@ def evaluate_checkpoint(
         raise ValueError(f"max_samples must be >= 1 or None, got {max_samples}.")
 
     model.eval()
-    totals: Dict[str, float] = defaultdict(float)
-    n_samples = 0
+    collected = []
     batch_times_ms = []
 
     for batch in tqdm(data_loader, desc="Evaluating", unit="batch"):
@@ -77,21 +76,31 @@ def evaluate_checkpoint(
         pred_probs_batch = torch.sigmoid(outputs["pred_exist"]).cpu().numpy()
 
         for idx, gt_tensor in enumerate(batch["pairs"]):
-            if max_samples is not None and n_samples >= max_samples:
+            if max_samples is not None and len(collected) >= max_samples:
                 break
-            metrics = evaluate_diagram_pair(
-                gt_pairs=gt_tensor.cpu().numpy(),
-                pred_pairs=pred_pairs_batch[idx],
-                pred_exist_probs=pred_probs_batch[idx],
-                exist_threshold=exist_threshold,
-            )
-            for k, v in metrics.items():
-                totals[k] += v
-            n_samples += 1
+            collected.append((gt_tensor.cpu().numpy(), pred_pairs_batch[idx], pred_probs_batch[idx]))
 
-        if max_samples is not None and n_samples >= max_samples:
+        if max_samples is not None and len(collected) >= max_samples:
             break
 
+    # Dataset-wide persistence image bounds & bandwidth match the paper's PIE evaluation.
+    pi_diagrams = [d for gt, pred, _ in collected for d in (gt, pred)]
+    pi_im_range, pi_bandwidth = compute_persistence_image_bounds(pi_diagrams)
+
+    totals: Dict[str, float] = defaultdict(float)
+    for gt_pairs, pred_pairs, pred_probs in collected:
+        metrics = evaluate_diagram_pair(
+            gt_pairs=gt_pairs,
+            pred_pairs=pred_pairs,
+            pred_exist_probs=pred_probs,
+            exist_threshold=exist_threshold,
+            pi_bandwidth=pi_bandwidth,
+            pi_im_range=pi_im_range,
+        )
+        for k, v in metrics.items():
+            totals[k] += v
+
+    n_samples = len(collected)
     summary: Dict[str, Any] = {
         "n_samples": n_samples,
         "exist_threshold": exist_threshold,
@@ -126,7 +135,7 @@ def main() -> int:
         device = torch.device("cpu")
 
     model = instantiate(cfg.model.network)
-    checkpoint = torch.load(ckpt_path, map_location=device)
+    checkpoint = torch.load(ckpt_path, map_location=device, weights_only=False)
     state_dict = (
         checkpoint["model"] if isinstance(checkpoint, dict) and "model" in checkpoint else checkpoint
     )
@@ -162,8 +171,10 @@ def main() -> int:
     )
 
     LOGGER.info(
-        "Evaluated %s samples | W2=%.4f (raw=%.4f) | dB=%.4f (raw=%.4f) | PIE=%.4f | %.2f ms/batch",
+        "Evaluated %s samples | W1_L2=%.4f (raw=%.4f) | W2=%.4f (raw=%.4f) | dB=%.4f (raw=%.4f) | PIE=%.4f | %.2f ms/batch",
         results["n_samples"],
+        results.get("w1_l2", 0.0),
+        results.get("w1_l2_raw", 0.0),
         results.get("w2", 0.0),
         results.get("w2_raw", 0.0),
         results.get("bottleneck", 0.0),
