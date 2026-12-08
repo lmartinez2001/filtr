@@ -72,7 +72,9 @@ uv run hf auth login
 
 # Manifests, alpha diagrams, and one pretrained backbone's fp16 features
 uv run hf download LouisM2001/filtr \
-  --include "dataset/manifests/*" "dataset/diagrams_alpha/*" "dataset/features/pbert/*" \
+  --include "dataset/manifests/*" \
+  --include "dataset/diagrams_alpha/*" \
+  --include "dataset/features/pbert/*" \
   --local-dir /tmp/filtr_data
 
 mkdir -p data/donut
@@ -87,7 +89,7 @@ uv run hf download LouisM2001/filtr \
 for f in /tmp/filtr_data/dataset/pcd/*.tar.gz; do tar -xzf "$f" -C data/donut; done
 ```
 
-Once unpacked into `data/donut/`, jump directly to [Section 6 (Train)](#6-train) or [Section 7 (Evaluate)](#7-evaluate-w_1l_2-w_2-d_b-pie). To reproduce preprocessing from scratch, follow Sections 1–5 below.
+Once unpacked into `data/donut/`, jump directly to [Section 6 (Train)](#6-train) or [Section 7 (Evaluate)](#7-evaluate). To reproduce preprocessing from scratch, follow Sections 1–5 below.
 
 ## 1. Download Pretrained Backbone Checkpoints
 
@@ -244,9 +246,9 @@ uv run python train.py exp_name=donut_pmae training.save_every=10 training.keep_
 uv run python train.py exp_name=donut_pmae logger=wandb logger.project=FILTR logger.group=alpha
 ```
 
-## 7. Evaluate ($W_{1,L_2}$, $W_2$, $d_B$, PIE)
+## 7. Evaluate
 
-Official trained FILTR checkpoints (`Point-BERT`, `Point-MAE`, `PCP-MAE`, `PointGPT`, `point2vec` — both `_L` and `_C` variants) are hosted publicly on Hugging Face at [`LouisM2001/filtr`](https://huggingface.co/LouisM2001/filtr):
+Evaluates checkpoints with $W_{1,L_2}$, $W_2$, Bottleneck ($d_B$), and PIE. Official trained FILTR checkpoints (`Point-BERT`, `Point-MAE`, `PCP-MAE`, `PointGPT`, `point2vec` — both `_L` and `_C` variants) are hosted publicly on Hugging Face at [`LouisM2001/filtr`](https://huggingface.co/LouisM2001/filtr):
 
 ```bash
 # Download an official trained checkpoint (e.g. Point-BERT last-block)

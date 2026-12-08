@@ -1,7 +1,7 @@
 import pytest
 import torch
 
-from models import FILTR, FILTREnd2End, HungarianMatcherPersistence, SetCriterion, Transformer
+from models import FILTR, HungarianMatcherPersistence, SetCriterion, Transformer
 
 
 class FixedMatcher:
