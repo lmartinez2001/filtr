@@ -8,6 +8,7 @@
   <a href="https://arxiv.org/abs/2604.22334"><img src="https://img.shields.io/badge/arXiv-2604.22334-b31b1b?style=flat&logo=arxiv&logoColor=white&labelColor=1f2937" alt="arXiv 2604.22334"></a>
   <a href="https://filtr-topology.github.io/"><img src="https://img.shields.io/badge/Project-Website-2563eb?style=flat&logo=githubpages&logoColor=white&labelColor=1f2937" alt="Project Website"></a>
   <a href="https://huggingface.co/datasets/LouisM2001/donut"><img src="https://img.shields.io/badge/Dataset-DONUT-d97706?style=flat&logo=huggingface&logoColor=white&labelColor=1f2937" alt="DONUT Dataset"></a>
+  <a href="https://huggingface.co/LouisM2001/filtr"><img src="https://img.shields.io/badge/Checkpoints-Hugging_Face-0f766e?style=flat&logo=huggingface&logoColor=white&labelColor=1f2937" alt="FILTR Checkpoints"></a>
   <a href="https://github.com/lmartinez2001/filtr/actions/workflows/tests.yml"><img src="https://img.shields.io/github/actions/workflow/status/lmartinez2001/filtr/tests.yml?branch=main&style=flat&logo=githubactions&logoColor=white&label=CI&labelColor=1f2937" alt="CI Tests"></a>
   <a href="pyproject.toml"><img src="https://img.shields.io/badge/Python-3.10+-3776ab?style=flat&logo=python&logoColor=white&labelColor=1f2937" alt="Python 3.10+"></a>
   <a href="https://docs.astral.sh/uv/"><img src="https://img.shields.io/badge/uv-locked-6d28d9?style=flat&logo=uv&logoColor=white&labelColor=1f2937" alt="Managed with uv"></a>
@@ -205,7 +206,24 @@ uv run python train.py exp_name=donut_pmae training.save_every=10 training.keep_
 uv run python train.py exp_name=donut_pmae logger=wandb logger.project=FILTR logger.group=alpha
 ```
 
-## 7. Evaluate ($W_2$, $d_B$, PIE)
+## 7. Evaluate ($W_{1,L_2}$, $W_2$, $d_B$, PIE)
+
+Official trained FILTR checkpoints (`Point-BERT`, `Point-MAE`, `PCP-MAE`, `PointGPT`, `point2vec` — both `_L` and `_C` variants) are hosted publicly on Hugging Face at [`LouisM2001/filtr`](https://huggingface.co/LouisM2001/filtr):
+
+```bash
+# Download an official trained checkpoint (e.g. Point-BERT last-block)
+uv run hf download LouisM2001/filtr \
+  --include "checkpoints/filtr_pbert_L/*" \
+  --local-dir .
+
+uv run python eval.py \
+  --checkpoint checkpoints/filtr_pbert_L/model.pth \
+  --split val \
+  --exist_threshold 0.5 \
+  --output_json checkpoints/filtr_pbert_L/eval_val.json
+```
+
+Or evaluate your own trained checkpoint (`experiments/<exp_name>/best.pth` or `last.pth`):
 
 ```bash
 uv run python eval.py \
