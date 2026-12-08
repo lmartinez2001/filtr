@@ -130,9 +130,11 @@ def stream_tar_shard(
 
     def _run() -> List[str]:
         req = urllib.request.Request(url, headers=headers)
-        with urllib.request.urlopen(req, timeout=60) as response:
-            with tarfile.open(fileobj=response, mode="r|") as tar:
-                return extract_samples_from_tar(tar, destination, only, overwrite, max_samples=max_samples)
+        with (
+            urllib.request.urlopen(req, timeout=60) as response,
+            tarfile.open(fileobj=response, mode="r|") as tar,
+        ):
+            return extract_samples_from_tar(tar, destination, only, overwrite, max_samples=max_samples)
 
     return retry_on_rate_limit(_run, retries=retries, backoff_base=2.0, label=repo_filename)
 

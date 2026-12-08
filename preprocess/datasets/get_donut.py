@@ -5,15 +5,10 @@ from __future__ import annotations
 import argparse
 import logging
 import shutil
-import sys
 import tarfile
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Dict, List
-
-REPO_ROOT = Path(__file__).resolve().parents[2]
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
 
 try:
     from huggingface_hub import HfApi, snapshot_download

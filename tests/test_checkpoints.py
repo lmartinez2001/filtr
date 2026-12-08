@@ -35,7 +35,7 @@ def test_save_and_load_checkpoint_restores_full_state_and_best_metric(tmp_path):
     assert resume.start_epoch == 5
     assert resume.global_step == 12
     assert resume.best_metric_value == 0.25
-    for orig, new in zip(model.parameters(), restored.parameters()):
+    for orig, new in zip(model.parameters(), restored.parameters(), strict=True):
         assert torch.equal(orig, new)
 
     # Metric mismatch resets best_metric_value safely
@@ -118,3 +118,17 @@ def test_backbone_checkpoint_registry_has_hf_paths_and_sha256(tmp_path):
     assert len(pmae_specs) == 1 and pmae_specs[0].filename == "pointmae_pretrain.pth"
     (tmp_path / "pointmae_pretrain.pth").write_bytes(b"corrupted")
     assert verify_checkpoints(tmp_path, pmae_specs) == 1
+
+
+def test_load_checkpoint_handles_numpy_scalar_metadata(tmp_path):
+    import numpy as np
+
+    ckpt_path = tmp_path / "legacy_meta.pth"
+    model = torch.nn.Linear(2, 1)
+    torch.save({"model": model.state_dict(), "best_metric_value": np.float64(0.12)}, ckpt_path)
+    restored = torch.nn.Linear(2, 1)
+    resume = load_checkpoint(
+        ckpt_path, restored, torch.optim.SGD(restored.parameters(), lr=0.1),
+        None, torch.device("cpu"), weights_only=True, strict=True,
+    )
+    assert resume.start_epoch == 0

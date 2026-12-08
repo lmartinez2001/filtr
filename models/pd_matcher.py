@@ -103,7 +103,7 @@ class HungarianMatcherPersistence(nn.Module):
             else:
                 solved = [linear_sum_assignment(mat) for mat in cost_matrices]
 
-            for sample_idx, (gt_idx, pred_idx) in zip(non_empty_slots, solved):
+            for sample_idx, (gt_idx, pred_idx) in zip(non_empty_slots, solved, strict=True):
                 indices[sample_idx] = (
                     torch.as_tensor(pred_idx, dtype=torch.long, device=device),
                     torch.as_tensor(gt_idx, dtype=torch.long, device=device),

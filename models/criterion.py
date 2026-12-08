@@ -112,7 +112,7 @@ class SetCriterion(nn.Module):
 
         src_pairs = outputs["pred_pairs"][src_idx]
         target_pairs = torch.cat(
-            [t["pairs"][tgt_idx] for t, (_, tgt_idx) in zip(targets, indices)], dim=0
+            [t["pairs"][tgt_idx] for t, (_, tgt_idx) in zip(targets, indices, strict=True)], dim=0
         )
         return F.mse_loss(src_pairs, target_pairs, reduction="sum") / num_pairs
 

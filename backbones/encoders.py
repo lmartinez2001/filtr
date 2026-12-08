@@ -206,7 +206,13 @@ def build_backbone_model(
     """Instantiate a pure-PyTorch backbone model without loading weights."""
     spec = get_backbone_spec(backbone_key)
     gsize = spec.group_size if group_size is None else group_size
-    common = dict(num_groups=num_groups, group_size=gsize, depth=spec.n_blocks, embed_dim=spec.embed_dim, num_heads=spec.num_heads)
+    common = {
+        "num_groups": num_groups,
+        "group_size": gsize,
+        "depth": spec.n_blocks,
+        "embed_dim": spec.embed_dim,
+        "num_heads": spec.num_heads,
+    }
 
     if spec.key == "pbert":
         return PointBERTBackbone(**common)

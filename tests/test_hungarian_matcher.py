@@ -60,6 +60,6 @@ def test_hungarian_matcher_threaded_matches_single_thread_exactly():
     ]
     seq = HungarianMatcherPersistence(1.0, 0.1, True, True, num_workers=1)(outputs, targets)
     par = HungarianMatcherPersistence(1.0, 0.1, True, True, num_workers=4)(outputs, targets)
-    for (p1, g1), (p2, g2) in zip(seq, par):
+    for (p1, g1), (p2, g2) in zip(seq, par, strict=True):
         assert torch.equal(p1, p2)
         assert torch.equal(g1, g2)

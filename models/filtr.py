@@ -23,7 +23,7 @@ class MLP(nn.Module):
         self.num_layers = num_layers
         dims = [input_dim] + [hidden_dim] * (num_layers - 1) + [output_dim]
         self.layers = nn.ModuleList(
-            nn.Linear(in_d, out_d) for in_d, out_d in zip(dims[:-1], dims[1:])
+            nn.Linear(in_d, out_d) for in_d, out_d in zip(dims[:-1], dims[1:], strict=True)
         )
 
     def forward(self, x: Tensor) -> Tensor:
@@ -76,7 +76,7 @@ class _BaseFILTR(nn.Module):
         if self.aux_loss:
             out["aux_outputs"] = [
                 {"pred_pairs": pairs, "pred_exist": logits}
-                for pairs, logits in zip(outputs_pairs[:-1], exist_logits[:-1])
+                for pairs, logits in zip(outputs_pairs[:-1], exist_logits[:-1], strict=True)
             ]
         return out
 

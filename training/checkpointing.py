@@ -85,7 +85,7 @@ def load_checkpoint(
         raise FileNotFoundError(f"Checkpoint not found: {checkpoint_path}")
 
     logger.info("Loading checkpoint from %s", checkpoint_path)
-    checkpoint = torch.load(checkpoint_path, map_location=device)
+    checkpoint = torch.load(checkpoint_path, map_location=device, weights_only=False)
     if not isinstance(checkpoint, dict) or "model" not in checkpoint:
         raise ValueError(f"Invalid checkpoint format in {checkpoint_path}: missing 'model' key.")
 
@@ -123,7 +123,7 @@ def load_checkpoint(
 
     best_path = checkpoint_path.parent / "best.pth"
     if best_path.exists() and best_path.resolve() != checkpoint_path.resolve():
-        best_ckpt = torch.load(best_path, map_location="cpu")
+        best_ckpt = torch.load(best_path, map_location="cpu", weights_only=False)
         if isinstance(best_ckpt, dict) and best_ckpt.get("best_metric_value") is not None:
             best_value = best_ckpt["best_metric_value"]
             saved_name = best_ckpt.get("best_metric_name", saved_name)
