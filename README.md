@@ -48,7 +48,7 @@ cd filtr
 uv sync --frozen
 ```
 
-Run the test suite (including numerical parity tests for all 5 pretrained backbones):
+Run the test suite:
 
 ```bash
 uv run pytest
