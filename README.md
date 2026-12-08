@@ -64,18 +64,20 @@ uv run python preprocess/download_checkpoints.py --list
 
 | Backbone key | Expected filename under `ckpts/` | Upstream source | License |
 |---|---|---|---|
-| `pbert` | `Point-BERT.pth` (optional `dvae.pth`) | [Point-BERT](https://github.com/lulutang0608/Point-BERT) | MIT |
+| `pbert` | `Point-BERT.pth`, `dvae.pth` | [Point-BERT](https://github.com/lulutang0608/Point-BERT) | MIT |
 | `pmae` | `pointmae_pretrain.pth` | [Point-MAE](https://github.com/Pang-Yatian/Point-MAE) | MIT |
 | `pcpmae` | `PCP-MAE-300.pth` | [PCP-MAE](https://github.com/aHapBean/PCP-MAE) | MIT |
 | `pgpt` | `pointgpt_pretrained.pth` | [PointGPT](https://github.com/CGuangyan-BIT/PointGPT) | MIT |
-| `p2vec` | `point2vec_pretrained.pth` | [point2vec](https://github.com/karimknaebel/point2vec) (manual) | MIT |
+| `p2vec` | `point2vec_pretrained.pth` | [point2vec](https://github.com/karimknaebel/point2vec) | MIT |
 
-Download and verify checkpoints:
+Download from the Hugging Face mirror (`LouisM2001/filtr`) and verify SHA-256 checksums:
 
 ```bash
 uv run python preprocess/download_checkpoints.py ckpts
 uv run python preprocess/download_checkpoints.py ckpts --verify
 ```
+
+Pass `--backbones pmae pbert` to download a subset, or `--source upstream` to fetch from the original upstream links.
 
 ## 2. Download DONUT
 
@@ -237,7 +239,6 @@ uv run python eval.py \
 
 - **Disk usage**: Check with `du -sh experiments/* data/donut/* wandb/ 2>/dev/null`; limit checkpoint sprawl via `training.keep_last_n=2` or `training.save_best_only=true`.
 - **Hugging Face `429` rate limits**: Run `uv run hf auth login`, keep `--max_workers 1`, rerun `get_donut.py` to resume from cache, or clone via Git LFS (`git lfs install && git clone https://huggingface.co/datasets/LouisM2001/donut`).
-- **Google Drive `gdown` failures**: Run with `--skip-google-drive`, place `PCP-MAE-300.pth` / `pointgpt_pretrained.pth` manually under `ckpts/`, and check with `uv run python preprocess/download_checkpoints.py ckpts --verify`.
 - **Rips OOM**: Use `--n_points 1024`, `--n_workers 2`, and `--max_edge_length 0.5` (and/or `--sparse 0.1`).
 - **Optional RepSurf CUDA ops**: RepSurf works on CPU/GPU out of the box with `cuda_ops: false`. To build its optional CUDA `pointops` extension locally: `uv run --no-build-isolation python models/baselines/repsurf/modules/pointops/setup.py build_ext --inplace`.
 

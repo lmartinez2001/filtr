@@ -3,6 +3,7 @@
 from .registry import (
     BACKBONE_SPECS,
     CHECKPOINT_SPECS,
+    HF_CHECKPOINT_REPO,
     BackboneSpec,
     CheckpointSpec,
     get_backbone_spec,
@@ -11,6 +12,7 @@ from .registry import (
 __all__ = [
     "BACKBONE_SPECS",
     "CHECKPOINT_SPECS",
+    "HF_CHECKPOINT_REPO",
     "BackboneSpec",
     "CheckpointSpec",
     "get_backbone_spec",

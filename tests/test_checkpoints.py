@@ -103,3 +103,18 @@ def test_build_logger_scheduler_and_complexity_audit():
     flops, params = audit_model_complexity(model, torch.randn(1, 4))
     assert params == 10
     assert flops is None or flops > 0
+
+
+def test_backbone_checkpoint_registry_has_hf_paths_and_sha256(tmp_path):
+    from backbones import BACKBONE_SPECS, CHECKPOINT_SPECS
+    from preprocess.download_checkpoints import select_specs, verify_checkpoints
+
+    assert {spec.backbone for spec in CHECKPOINT_SPECS} == set(BACKBONE_SPECS)
+    for spec in CHECKPOINT_SPECS:
+        assert spec.hf_path.startswith("backbones/")
+        assert spec.sha256 is not None and len(spec.sha256) == 64
+
+    pmae_specs = select_specs(["pmae"])
+    assert len(pmae_specs) == 1 and pmae_specs[0].filename == "pointmae_pretrain.pth"
+    (tmp_path / "pointmae_pretrain.pth").write_bytes(b"corrupted")
+    assert verify_checkpoints(tmp_path, pmae_specs) == 1
