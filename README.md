@@ -54,6 +54,41 @@ Run the test suite:
 uv run pytest
 ```
 
+## Quick Start: Preprocessed DONUT Data
+
+Ready-to-train preprocessed DONUT data (`23,579` train / `5,938` val shapes, `n_points=1024`, `seed=0`) is hosted under `dataset/` in [`LouisM2001/filtr`](https://huggingface.co/LouisM2001/filtr):
+
+| Path in `LouisM2001/filtr` | Contents | Size |
+|---|---|---:|
+| `dataset/manifests/*` | `train.txt`, `val.txt`, `metadata.csv`, and all 12 JSON manifests | ~40 MB |
+| `dataset/diagrams_alpha/*` | `29,517` dataset-rescaled $\alpha$-filtration diagrams (`pd0`, `pd1`, `pd2`) | 1.1 GB |
+| `dataset/pcd/*` | `29,517` point clouds in 4 `.tar.gz` shards (for end-to-end baselines) | 2.7 GB |
+| `dataset/features/<backbone>/*` | 12-layer `float16` features in 10 `.tar.gz` shards (`pbert`, `pmae`, `pcpmae`, `pgpt`, `p2vec`) | ~19 GB / backbone |
+
+Download and unpack into `data/donut/` (replace `pbert` with any backbone key, or include `dataset/pcd/*` for end-to-end baselines):
+
+```bash
+uv run hf auth login
+
+# Manifests, alpha diagrams, and one pretrained backbone's fp16 features
+uv run hf download LouisM2001/filtr \
+  --include "dataset/manifests/*" "dataset/diagrams_alpha/*" "dataset/features/pbert/*" \
+  --local-dir /tmp/filtr_data
+
+mkdir -p data/donut
+cp /tmp/filtr_data/dataset/manifests/* data/donut/
+tar -xzf /tmp/filtr_data/dataset/diagrams_alpha/diagrams_alpha.tar.gz -C data/donut
+for f in /tmp/filtr_data/dataset/features/pbert/*.tar.gz; do tar -xzf "$f" -C data/donut; done
+
+# End-to-end baselines: download point clouds (pcd)
+uv run hf download LouisM2001/filtr \
+  --include "dataset/pcd/*" \
+  --local-dir /tmp/filtr_data
+for f in /tmp/filtr_data/dataset/pcd/*.tar.gz; do tar -xzf "$f" -C data/donut; done
+```
+
+Once unpacked into `data/donut/`, jump directly to [Section 6 (Train)](#6-train) or [Section 7 (Evaluate)](#7-evaluate-w_1l_2-w_2-d_b-pie). To reproduce preprocessing from scratch, follow Sections 1–5 below.
+
 ## 1. Download Pretrained Backbone Checkpoints
 
 Inspect the exact checkpoint filenames expected under `ckpts/`:
@@ -98,18 +133,6 @@ uv run python preprocess/datasets/get_donut.py data/donut --only pcd
 
 # Fast smoke subset (streams 16 samples per split)
 uv run python preprocess/datasets/get_donut.py data/donut --only pcd --max_samples 16
-```
-
-Preprocessed DONUT point clouds, $\alpha$-persistence diagrams, manifests, and `float16` 12-layer backbone features for all 5 encoders are hosted under `dataset/` in [`LouisM2001/filtr`](https://huggingface.co/LouisM2001/filtr):
-
-```bash
-# Example: download manifests, alpha diagrams, and Point-BERT fp16 features
-uv run hf download LouisM2001/filtr \
-  --include "dataset/manifests/*" "dataset/diagrams_alpha/*" "dataset/features/pbert/*" \
-  --local-dir /tmp/filtr_data
-mkdir -p data/donut && cp /tmp/filtr_data/dataset/manifests/* data/donut/
-tar -xzf /tmp/filtr_data/dataset/diagrams_alpha/diagrams_alpha.tar.gz -C data/donut
-for f in /tmp/filtr_data/dataset/features/pbert/*.tar.gz; do tar -xzf "$f" -C data/donut; done
 ```
 
 ## 3. Extract Pretrained Backbone Features
