@@ -1,7 +1,13 @@
 <h1 align="center">FILTR: Extracting Topological Features from Pretrained 3D Models</h1>
 
 <p align="center">
-  <strong>CVPR 2026 (Oral)</strong> &nbsp;·&nbsp; Louis Martinez &nbsp;·&nbsp; Maks Ovsjanikov
+  <strong>CVPR 2026 (Oral)</strong>
+</p>
+
+<p align="center">
+  <a href="https://lmartinez2001.github.io/">Louis Martinez</a><sup>1</sup> &emsp;
+  <a href="https://www.lix.polytechnique.fr/~maks/">Maks Ovsjanikov</a><sup>2</sup><br>
+  <sup>1</sup>Lamarck Labs &emsp; <sup>2</sup>LIX, Ecole Polytechnique, IP Paris
 </p>
 
 <p align="center">
