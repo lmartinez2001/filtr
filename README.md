@@ -13,15 +13,21 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-475569?style=flat&labelColor=1f2937" alt="MIT License"></a>
 </p>
 
-## Overview
-
-FILTR predicts persistence diagrams from pretrained 3D point-cloud encoder features in a single feed-forward pass. All pretrained backbone feature extractors (Point-BERT, Point-MAE, PCP-MAE, PointGPT, point2vec), topology preprocessing, training, and evaluation are implemented in PyTorch and Gudhi.
-
 <p align="center">
   <img src="static/model.png" alt="FILTR model overview">
 </p>
 
-### Repository Layout
+<div align="justify">
+<em>
+<b>FILTR predicts persistence diagrams from pretrained 3D point-cloud encoder features in a single feed-forward pass.</b> All pretrained backbone feature extractors (Point-BERT, Point-MAE, PCP-MAE, PointGPT, point2vec), topology preprocessing, training, and evaluation are implemented in PyTorch and Gudhi.
+</em>
+</div><br>
+
+## Repository Layout
+
+<details>
+<summary>Click to expand</summary>
+<br>
 
 ```text
 topology/     # Pure NumPy/SciPy/Gudhi point-cloud, diagram, and metric primitives
@@ -34,7 +40,13 @@ train.py      # Hydra training entrypoint
 eval.py       # Checkpoint evaluation CLI (W1-L2, W2, dB, PIE)
 ```
 
+</details>
+
 ## Installation
+
+<details>
+<summary>Click to expand</summary>
+<br>
 
 FILTR uses [`uv`](https://docs.astral.sh/uv/) on Python 3.10+ (CPU, CUDA, or MPS):
 
@@ -52,7 +64,13 @@ Run the test suite:
 uv run pytest
 ```
 
+</details>
+
 ## Quick Start: Preprocessed DONUT Data
+
+<details>
+<summary>Click to expand</summary>
+<br>
 
 Ready-to-train preprocessed DONUT data (`23,579` train / `5,938` val shapes, `n_points=1024`, `seed=0`) is hosted under `dataset/` in [`LouisM2001/filtr`](https://huggingface.co/LouisM2001/filtr):
 
@@ -87,9 +105,17 @@ uv run hf download LouisM2001/filtr \
 for f in /tmp/filtr_data/dataset/pcd/*.tar.gz; do tar -xzf "$f" -C data/donut; done
 ```
 
-Once unpacked into `data/donut/`, jump directly to [Section 6 (Train)](#6-train) or [Section 7 (Evaluate)](#7-evaluate). To reproduce preprocessing from scratch, follow Sections 1–5 below.
+Once unpacked into `data/donut/`, jump directly to [Training](#training) or [Evaluation](#evaluation). To reproduce preprocessing from scratch, expand [Data & Preprocessing](#data--preprocessing) below.
 
-## 1. Download Pretrained Backbone Checkpoints
+</details>
+
+## Data & Preprocessing
+
+<details>
+<summary>Click to expand</summary>
+<br>
+
+### 1. Download Pretrained Backbone Checkpoints
 
 Inspect the exact checkpoint filenames expected under `ckpts/`:
 
@@ -114,7 +140,7 @@ uv run python preprocess/download_checkpoints.py ckpts --verify
 
 Pass `--backbones pmae pbert` to download a subset, or `--source upstream` to fetch from the original upstream links.
 
-## 2. Download DONUT
+### 2. Download DONUT
 
 Authenticate with Hugging Face first to avoid anonymous API rate limits:
 
@@ -135,7 +161,7 @@ uv run python preprocess/datasets/get_donut.py data/donut --only pcd
 uv run python preprocess/datasets/get_donut.py data/donut --only pcd --max_samples 16
 ```
 
-## 3. Extract Pretrained Backbone Features
+### 3. Extract Pretrained Backbone Features
 
 All 5 backbones (`pbert`, `pmae`, `pcpmae`, `pgpt`, `p2vec`) run in pure PyTorch with standardized output paths (`data/donut/features/<backbone>/out_2048/in_1024/`) and `.npz` keys:
 
@@ -153,7 +179,7 @@ uv run python preprocess/features_extraction/extract_backbone_features.py \
 
 Swap `--backbone` and `--model_ckpt` for `pbert`, `pcpmae`, `pgpt`, or `p2vec` (pass `--dvae_ckpt ckpts/dvae.pth` for `pbert` to supply the dVAE patch encoder, or `--dry_run` to validate inputs).
 
-## 4. Compute Persistence Diagrams
+### 4. Compute Persistence Diagrams
 
 All preprocessing scripts deterministically subsample each point cloud to `--n_points 1024` (matching the paper) with the same per-sample `--seed 0`.
 
@@ -188,7 +214,7 @@ uv run python preprocess/topology/compute_rips_diagrams.py \
   --n_workers 2
 ```
 
-## 5. Build Portable Dataset Manifests
+### 5. Build Portable Dataset Manifests
 
 ```bash
 # Frozen pretrained features (e.g. Point-MAE)
@@ -213,7 +239,13 @@ uv run python preprocess/datasets/create_splits.py \
   --overwrite
 ```
 
-## 6. Train
+</details>
+
+## Training
+
+<details>
+<summary>Click to expand</summary>
+<br>
 
 ### Frozen Pretrained Encoder
 
@@ -244,7 +276,13 @@ uv run python train.py exp_name=donut_pmae training.save_every=10 training.keep_
 uv run python train.py exp_name=donut_pmae logger=wandb logger.project=FILTR logger.group=alpha
 ```
 
-## 7. Evaluate
+</details>
+
+## Evaluation
+
+<details>
+<summary>Click to expand</summary>
+<br>
 
 Evaluates checkpoints with $W_{1,L_2}$, $W_2$, Bottleneck ($d_B$), and PIE. Official trained FILTR checkpoints (`Point-BERT`, `Point-MAE`, `PCP-MAE`, `PointGPT`, `point2vec` — both `_L` and `_C` variants) are hosted publicly on Hugging Face at [`LouisM2001/filtr`](https://huggingface.co/LouisM2001/filtr):
 
@@ -271,12 +309,20 @@ uv run python eval.py \
   --output_json experiments/donut_pmae/eval_val.json
 ```
 
+</details>
+
 ## Storage & Troubleshooting
+
+<details>
+<summary>Click to expand</summary>
+<br>
 
 - **Disk usage**: Check with `du -sh experiments/* data/donut/* wandb/ 2>/dev/null`; limit checkpoint sprawl via `training.keep_last_n=2` or `training.save_best_only=true`.
 - **Hugging Face `429` rate limits**: Run `uv run hf auth login`, keep `--max_workers 1`, rerun `get_donut.py` to resume from cache, or clone via Git LFS (`git lfs install && git clone https://huggingface.co/datasets/LouisM2001/donut`).
 - **Rips OOM**: Use `--n_points 1024`, `--n_workers 2`, and `--max_edge_length 0.5` (and/or `--sparse 0.1`).
 - **Optional RepSurf CUDA ops**: RepSurf works on CPU/GPU out of the box with `cuda_ops: false`. To build its optional CUDA `pointops` extension locally: `uv run --no-build-isolation python models/baselines/repsurf/modules/pointops/setup.py build_ext --inplace`.
+
+</details>
 
 ## Citation
 
