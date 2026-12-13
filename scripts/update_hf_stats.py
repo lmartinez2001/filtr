@@ -120,12 +120,14 @@ def render_chart(
         ax.fill_between(dates, y_bottom, counts, color=accent, alpha=0.10, zorder=2)
 
     latest_date, latest_count = dates[-1], counts[-1]
+    if len(dates) > 1:
+        ax.plot([latest_date], [latest_count], marker="o", markersize=5.5, color=accent, zorder=4)
     ax.annotate(
         f"{latest_count:,}",
         xy=(latest_date, latest_count),
         xytext=(0, 10),
         textcoords="offset points",
-        ha="center",
+        ha="center" if len(dates) == 1 else "right",
         va="bottom",
         fontsize=9.5,
         fontweight="bold",
