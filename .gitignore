@@ -17,7 +17,9 @@ not_tracked_dir/
 .codex
 *.pdf
 wandb
-stats
+/stats/*
+!/stats/donut_downloads.csv
+!/stats/donut_downloads_chart.png
 renders
 distances
 data

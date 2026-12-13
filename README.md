@@ -330,6 +330,14 @@ uv run python eval.py \
 
 </details>
 
+## DONUT Dataset Downloads
+
+Daily cumulative downloads for [`LouisM2001/donut`](https://huggingface.co/datasets/LouisM2001/donut) on Hugging Face (history in [`stats/donut_downloads.csv`](stats/donut_downloads.csv)):
+
+<p align="center">
+  <img src="stats/donut_downloads_chart.png" alt="DONUT Hugging Face cumulative downloads" width="760">
+</p>
+
 ## Citation
 
 ```bibtex
